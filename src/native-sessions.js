@@ -17,7 +17,7 @@ const fail = (message, code = 'ORCHESTRATOR_SESSION_BLOCKED') => Object.assign(n
 const contextLimit = value => /contextWindowExceeded|context.{0,25}(?:length|window|limit).{0,30}(?:exceed|full|large|long)|prompt is too long|too many tokens|maximum context/i.test(String(value));
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const result = text => ({stopReason: 'completed', output: [{type: 'text', text}]});
-// 与终端 hook 的输入上限保持一致；达到上限时显式失败，避免把结构化上报截成不可解析的 JSON。
+// 达到输出上限时显式失败，保持结构化报告完整。
 const MAX_AGENT_OUTPUT_BYTES = 1024 * 1024;
 const completeOutput = value => {
   const text = String(value ?? '');

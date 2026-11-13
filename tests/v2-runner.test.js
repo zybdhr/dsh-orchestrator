@@ -417,64 +417,6 @@ test('已中断调用的迟到事件和结果不能覆盖当前状态', async ()
   assert.equal(run.calls[0].status,'interrupted');assert.equal(run.calls[0].sessionId,'');assert.equal(run.nodes.end.state,'pending');
 });
 
-test('授权等待超过预算仍可完成，嵌套等待只在最外层恢复计时', async () => {
-  const {hub} = makeHub(async () => ok());
-  hub.invoke = async request => {
-    request.onPermissionWait?.(true);
-    await delay(35);
-    request.onPermissionWait?.(true);
-    await delay(35);
-    request.onPermissionWait?.(false);
-    await delay(15);
-    request.onPermissionWait?.(false);
-    return {text: JSON.stringify(ok({done: true})), sessionId: 'wait-session', session: {id: 'wait-session', binding: request.binding}, toolCalls: [], usage: null};
-  };
-  const flow = workflow([stage('work', '执行', {id: 'i1'}), {id: 'end', type: 'end', title: '结束'}], [{id: 'e', from: 'work', to: 'end'}]);
-  const base = makeRun(flow);
-  const run = makeRun(flow, {config: {...base.config, taskTimeoutMs: 20}});
-  const result = await execute(run, service(hub));
-  assert.equal(result.status, 'completed');
-  assert.equal(run.calls[0].waitingForApproval, undefined);
-});
-
-test('授权恢复后只使用暂停前剩余预算，超时会结束调用', async () => {
-  const {hub} = makeHub(async () => ok());
-  hub.invoke = async request => {
-    request.onPermissionWait?.(true);
-    await delay(30);
-    request.onPermissionWait?.(false);
-    await new Promise((resolve, reject) => {
-      const timer = setTimeout(resolve, 80);
-      request.signal.addEventListener('abort', () => {clearTimeout(timer); reject(request.signal.reason);}, {once: true});
-    });
-    return {text: JSON.stringify(ok()), sessionId: 'late-session', session: {id: 'late-session', binding: request.binding}, toolCalls: [], usage: null};
-  };
-  const flow = workflow([stage('work', '执行', {id: 'i1'}), {id: 'end', type: 'end', title: '结束'}], [{id: 'e', from: 'work', to: 'end'}]);
-  const base = makeRun(flow);
-  const run = makeRun(flow, {config: {...base.config, taskTimeoutMs: 20}});
-  const result = await execute(run, service(hub));
-  assert.equal(result.status, 'failed');
-  assert.match(run.calls[0].error, /调用超时/);
-});
-
-test('授权等待期间用户取消会及时中断调用', async () => {
-  const {hub} = makeHub(async () => ok());
-  hub.invoke = async request => {
-    request.onPermissionWait?.(true);
-    await new Promise((resolve, reject) => request.signal.addEventListener('abort', () => reject(request.signal.reason), {once: true}));
-  };
-  const flow = workflow([stage('work', '执行', {id: 'i1'}), {id: 'end', type: 'end', title: '结束'}], [{id: 'e', from: 'work', to: 'end'}]);
-  const base = makeRun(flow);
-  const run = makeRun(flow, {config: {...base.config, taskTimeoutMs: 1000}});
-  const controller = new AbortController();
-  const pending = execute(run, service(hub), {signal: controller.signal});
-  while (!run.calls.length || !run.calls[0].waitingForApproval) await delay(1);
-  controller.abort(new Error('用户取消'));
-  const result = await pending;
-  assert.equal(result.status, 'interrupted');
-  assert.equal(run.calls[0].status, 'interrupted');
-});
-
 test('运行中的模型选择使用启动快照，不随插件别名修改漂移', async () => {
   const {hub}=makeHub(async()=>ok());
   hub.resolve=async()=>{throw Error('不应重新解析已冻结的别名');};

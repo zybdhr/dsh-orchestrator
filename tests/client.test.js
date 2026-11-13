@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 
-function harness(state, {sidebar = true, hitNode = '', runEffects = false, fetchImpl, terminalInitial, identityInitialForm} = {}) {
+function harness(state, {sidebar = true, hitNode = '', runEffects = false, fetchImpl, configInitialForm, identityInitialForm} = {}) {
   const hooks = new Map();
   const dispatched = [];
   const opened = [];
@@ -14,12 +14,10 @@ function harness(state, {sidebar = true, hitNode = '', runEffects = false, fetch
     useState(initial) {
       const index = frame.index++, values = frame.values;
       if (!(index in values)) {
-        const isTerminal = frame.component === 'AgentTerminals';
+        const isConfig = frame.component === 'ConfigPage';
         const isIdentity = frame.component === 'IdentitiesPage';
         if (isIdentity && index === 1 && identityInitialForm !== undefined) values[index] = identityInitialForm;
-        else if (isTerminal && index === 0 && terminalInitial?.open !== undefined) values[index] = terminalInitial.open;
-        else if (isTerminal && index === 1 && terminalInitial?.selectedId !== undefined) values[index] = terminalInitial.selectedId;
-        else if (isTerminal && index === 2 && terminalInitial?.items !== undefined) values[index] = terminalInitial.items;
+        else if (isConfig && index === 0 && configInitialForm !== undefined) values[index] = configInitialForm;
         else values[index] = initial === null ? state : initial;
       }
       return [values[index], value => {values[index] = typeof value === 'function' ? value(values[index]) : value;}];
@@ -162,35 +160,6 @@ function selectRunStage(f, title) {
   button.props.onClick();
 }
 
-test('已结束终端重开后保存人工租约，后续输入携带返回的 lease', async () => {
-  const requests = [];
-  const state = {runs: [{id: 'run', owner: 'owner', status: 'paused', goal: '处理授权', workflowName: '自主流程',
-    workflow: {nodes: [{id: 'node', type: 'stage', title: '实现'}]}, nodes: {node: {state: 'interrupted', items: []}}, calls: [], events: []}]};
-  const terminal = {id: 'terminal', owner: 'owner', runId: 'run', nodeId: 'node', itemId: 'item', phase: '执行',
-    title: '实现', provider: 'claude-code', status: 'exited', control: 'automatic', canReopen: true, screen: 'Permission Required: Bash command'};
-  const fetchImpl = async (url, options = {}) => {
-    if (url.includes('/terminals?')) return {ok: true, json: async () => ({terminals: [terminal]})};
-    if (url.endsWith('/v2/state')) return {ok: true, json: async () => state};
-    if (url.includes('/v2/runs?')) return {ok: true, json: async () => ({runs: state.runs})};
-    if (url.includes('/v2/run?')) return {ok: true, json: async () => state.runs[0]};
-    const body = JSON.parse(options.body); requests.push(body);
-    if (body.action === 'reopen') return {ok: true, json: async () => ({...terminal, status: 'waiting', control: 'human', canReopen: false, lease: 'lease-1'})};
-    return {ok: true, json: async () => ({ok: true})};
-  };
-  const f = harness(state, {fetchImpl, terminalInitial: {open: true, selectedId: 'terminal', items: [terminal]}});
-  const tab = f.slots.find(slot => slot.options.key === 'dsho-run-records');
-  const page = f.React.createElement(tab.component, tab.options.inject('owner'));
-  f.render(page);
-  const reopen = f.collect(node => node.type === 'button' && f.content(node) === '重新打开并接管')[0];
-  assert(reopen); assert.equal(reopen.props.disabled, false);
-  await f.clickAsync(node => f.content(node) === '重新打开并接管');
-  f.render(page);
-  const input = f.collect(node => node.type === 'textarea' && node.props['aria-label'] === '发送到子代理 CLI')[0];
-  assert(input); input.props.onChange({target: {value: '1'}}); f.render(page);
-  await f.clickAsync(node => f.content(node) === '发送并回车');
-  assert.deepEqual(requests.filter(request => request.action === 'input').map(request => request.lease), ['lease-1', 'lease-1']);
-});
-
 test('设置收敛为三个主分页，不含可用的手动运行入口', () => {
   const workflow = {id: 'flow-1', name: '默认开发流程', nodes: [], edges: [], viewport: {x: 0, y: 0, scale: 1}, nodeCount: 0};
   const state = {identities: [], workflows: [workflow], runs: [], config: {maxConcurrency: 2, identityConcurrency: 1, maxExecutions: 60, taskTimeoutMs: 600000, executionMode: 'protocol'},
@@ -210,6 +179,25 @@ test('设置收敛为三个主分页，不含可用的手动运行入口', () =>
   assert(!text.includes('进入运行'), '不再提供跳转运行入口');
   assert.deepEqual(f.collect(node => node.type === 'button' && f.content(node) === '运行'), [], '没有“运行”切换');
   assert.equal(f.collect(node => node.props?.className?.split(' ').includes('dsho-v2page')).length, 4);
+});
+
+test('运行策略不提供 CLI 执行方式选择', () => {
+  const workflow = {id: 'flow-1', name: '默认开发流程', nodes: [], edges: [], viewport: {x: 0, y: 0, scale: 1}, nodeCount: 0};
+  const config = {maxConcurrency: 2, identityConcurrency: 1, maxExecutions: 60, taskTimeoutMs: 600000, stallTimeoutMs: 300000,
+    executionMode: 'protocol', sessionTools: 'monitor'};
+  const state = {identities: [], workflows: [workflow], runs: [], config,
+    models: {dsh: {available: false, groups: []}, cli: {aliases: [], catalog: {}}}, tools: {items: [], total: 0}, capabilities: [], legacy: {},
+    id: workflow.id, name: workflow.name, nodes: [], edges: [], viewport: workflow.viewport};
+  const f = harness(state, {sidebar: true, configInitialForm: {...config}});
+  const page = f.React.createElement(f.slots.find(slot => slot.options.name === 'settings.section').component);
+  f.render(page);
+  f.click(node => node.type === 'button' && node.props.role === 'tab' && node.props.children?.[1] === '执行环境');
+  f.render(page);
+  f.click(node => node.type === 'button' && f.content(node) === '运行策略');
+  const text = f.render(page);
+  assert(text.includes('编排会话工具'), '其他运行策略仍然显示');
+  assert(!text.includes('CLI 执行方式'));
+  assert(!text.includes('可见终端'));
 });
 
 test('身份库为左侧矮长条堆叠、右侧常驻详情，点击长条切换而不整页跳转', () => {
@@ -357,6 +345,8 @@ test('运行中的实例详情直接显示实时输出，并采用本次实际�
   f.render(page);
   selectRunStage(f, '执行阶段');
   const details = f.render(page);
+  const detail = f.collect(node => node.props?.['aria-label'] === 'Agent 实例详情')[0];
+  assert(detail, '运行详情仍包含 Agent 实例详情');
   assert(details.includes('实时输出'));
   assert(details.includes('browser_click'));
   assert(details.includes('actual-live-model'));
@@ -367,6 +357,10 @@ test('运行中的实例详情直接显示实时输出，并采用本次实际�
   assert(f.visibleContent(panel).includes('Partial stream before final result'), '运行中的正文默认可见');
   assert.equal(f.collect(node => node.type === 'summary' && f.content(node) === '过程输出', panel).length, 0,
     '运行中的正文不放在折叠的过程输出面板中');
+  assert.equal(f.collect(node => node.type === 'dialog' && node.props?.['aria-label'] === '子代理终端').length, 0,
+    '运行详情不包含子代理终端弹窗');
+  assert.deepEqual(f.collect(node => node.type === 'button' && /终端|接管|重试启动/.test(f.content(node))), [],
+    '运行详情不提供终端、接管或重试启动按钮');
 });
 
 test('已完成调用的重复实时文本只保留默认折叠的成果卡片', () => {
@@ -1346,4 +1340,28 @@ test('同一工作流运行只自动打开一次记录侧栏，用户可手动�
   openRecords('first-run');
   wakeRecords('second-run');
   assert.deepEqual(f.opened, Array.from({length: 3}, () => ({sessionId: 'run-session', kind: 'dsho-run-records'})));
+});
+
+test('补正提示按成果检查状态准确显示', () => {
+  function renderRemediation({quality, state = 'completed'}) {
+    const item = {id: 'item-remediation', identityId: 'agent-a', state, remediation: {status: 'ok', attempts: 2}};
+    if (quality !== undefined) item.quality = quality;
+    const {f, page} = agentProcessFixture({items: [item], calls: [
+      {id: 'call-remediation', itemId: item.id, identityId: item.identityId, status: 'completed'},
+    ], runStatus: state === 'blocked' ? 'blocked' : 'completed'});
+    return f.render(page);
+  }
+
+  const blocked = renderRemediation({quality: {ok: false, verdict: 'revise', findings: []}, state: 'blocked'});
+  assert(blocked.includes('结果格式补正成功（第 2 次）'), '显示格式补正成功记录');
+  assert(blocked.includes('成果检查未通过'), 'quality.ok 为 false 时准确显示成果检查未通过');
+  assert(!blocked.includes('已通过既有核验'), '成果检查未通过时不能显示已通过核验');
+
+  const passed = renderRemediation({quality: {ok: true, verdict: 'pass', findings: []}});
+  assert(passed.includes('成果检查已通过'), 'quality.ok 为 true 时显示检查通过');
+  assert(!passed.includes('成果检查结果尚未记录'));
+
+  const unrecorded = renderRemediation({});
+  assert(unrecorded.includes('成果检查结果尚未记录'), '缺少 quality 时明确显示检查结果尚未记录');
+  assert(!unrecorded.includes('成果检查已通过'));
 });

@@ -1,21 +1,50 @@
 import {randomUUID} from 'node:crypto';
 import {assert, bounded, clone, now, parseStructured, readPath, selectBranch, evaluateBranch} from './schema.js';
-import {buildCoordinatorPrompt, buildStagePrompt, buildSummaryPrompt} from './prompts.js';
-import {resolveContract, normalizeContract, normalizeWorkspacePath, pathMatchesScope, evaluateCompletion, buildCoverageMatrix, stringList} from './quality.js';
+import {buildCoordinatorPrompt, buildRemediationPrompt, buildStagePrompt, buildSummaryPrompt} from './prompts.js';
+import {resolveContract, normalizeContract, normalizeWorkspacePath, pathMatchesScope, evaluateCompletion, formatIssues, buildCoverageMatrix, stringList} from './quality.js';
+import {classifyFailure, FAILURE_KINDS} from './failure-policy.js';
 import {snapshotWorkspace, changedBetween, digest} from './artifacts.js';
 import {isBrowserTool} from '../tool-evidence.js';
 import {updateLiveState, finishLiveState} from './live-state.js';
 
 const MAX_NODE_HISTORY = 5;
+// 结果补正次数上限：原调用之外最多再整理两次，仍无法接收就按原结果收口。
+const MAX_REMEDIATION_ATTEMPTS = 2;
+
+/** 自动重试间隔：可被运行信号打断，打断时按中止抛出。 */
+const defaultSleep = (ms, signal) => new Promise((resolve, reject) => {
+  if (signal?.aborted) {reject(signal.reason ?? new Error('已取消')); return;}
+  const onAbort = () => {clearTimeout(timer); reject(signal.reason ?? new Error('已取消'));};
+  const timer = setTimeout(() => {signal?.removeEventListener('abort', onAbort); resolve();}, ms);
+  signal?.addEventListener('abort', onAbort, {once: true});
+});
 
 const baseNodeRun = () => ({state: 'pending', iteration: 0, plan: null, items: [], output: '', parsed: null,
   error: '', startedAt: null, endedAt: null, rounds: []});
 
+/** 拆分回复的格式级缺失：可通过补正修复的部分；结构性违规仍由 split() 直接拒绝。 */
+const splitFormatIssues = (parsed, identities) => {
+  if (!parsed.structured) return ['最终结果不是有效的 JSON 对象'];
+  const items = parsed.data?.items;
+  if (!Array.isArray(items) || !items.length) return ['缺少非空的 data.items 工作项数组'];
+  const issues = [];
+  items.forEach((item, index) => {
+    if (!item || typeof item !== 'object') {issues.push(`第 ${index + 1} 个工作项不是 JSON 对象`); return;}
+    if (typeof item.identityId !== 'string' || !identities.has(item.identityId)) {
+      issues.push(`第 ${index + 1} 个工作项的 identityId 无效，必须来自可用身份列表`);
+    }
+    if (typeof item.duties !== 'string' || !item.duties.trim()) issues.push(`第 ${index + 1} 个工作项缺少 duties 工作要求`);
+  });
+  return issues;
+};
+
 /** 运行引擎：主图/循环体调度、条件、汇合、并发、写入互斥与检查点。 */
 export class RunEngine {
-  constructor(v2, {resolveExecutionMode = ({node, config}) => node.executionMode || config.executionMode || 'protocol'} = {}) {
+  constructor(v2, {sleep = defaultSleep, cleanupTimeoutMs = 5000} = {}) {
     this.v2 = v2;
-    this.resolveExecutionMode = {run: resolveExecutionMode};
+    this.sleep = sleep;
+    this.cleanupTimeoutMs = cleanupTimeoutMs;
+    this.pendingCleanup = new Set();
     this.signal = null;
     this.running = new Map();
     this.waiters = [];
@@ -23,10 +52,15 @@ export class RunEngine {
   }
 
   async execute(run, {signal, parentAgent, confirmInterrupted = false}) {
-    this.signal = signal;
+    if (this.cleanupFailure) throw this.cleanupFailure;
+    if (this.pendingCleanup.size) throw Object.assign(new Error('旧调用尚未退出，不能启动或恢复工作流'), {code: 'ORCHESTRATOR_CLEANUP_FAILED'});
+    this.cleanupError = null;
+    this.stopController = new AbortController();
+    this.signal = AbortSignal.any([signal, this.stopController.signal]);
     this.parentAgent = parentAgent ?? null;
     this.confirmInterrupted = confirmInterrupted;
     this.run = run;
+    run.config = {...run.config, executionMode: 'protocol'};
     this.running.clear();
     this.waiters = [];
     const compiled = this.v2.compile(run.workflow);
@@ -35,6 +69,31 @@ export class RunEngine {
     await this.region(run, compiled.mainNodes, new Set(compiled.entries), null);
     await this.drain();
     return this.verdict(run);
+  }
+
+  /** 取消后等待后端完成清理；未退出的调用会阻止后续运行。 */
+  async waitForCleanup(invocation) {
+    const settled = invocation.then(() => null, error => error);
+    this.pendingCleanup.add(settled);
+    settled.then(error => {
+      this.pendingCleanup.delete(settled);
+      if (error?.code === 'ORCHESTRATOR_CLEANUP_FAILED') this.cleanupFailure = error;
+    });
+    let timer;
+    try {
+      const expired = Symbol('cleanup-timeout');
+      const result = await Promise.race([settled, new Promise(resolve => {
+        timer = setTimeout(() => resolve(expired), this.cleanupTimeoutMs);
+      })]);
+      if (result === expired || result?.code === 'ORCHESTRATOR_CLEANUP_FAILED') {
+        const error = result === expired
+          ? Object.assign(new Error('旧调用未在清理期限内退出，已停止调度；退出前不能继续运行'), {code: 'ORCHESTRATOR_CLEANUP_FAILED', cleanupTimedOut: true})
+          : result;
+        this.cleanupError = error;
+        this.stopController.abort(error);
+        throw error;
+      }
+    } finally {clearTimeout(timer);}
   }
 
   prepare(run) {
@@ -51,13 +110,21 @@ export class RunEngine {
         }
         nr.state = 'pending';
         nr.error = '';
-        for (const item of nr.items) if (item.state === 'running' || item.state === 'interrupted') item.state = 'pending';
+        for (const item of nr.items) if (item.state === 'running' || item.state === 'interrupted') this.resetForRerun(item);
       }
       if (nr.inRound) continue;
-      for (const item of nr.items) if (item.state === 'running') item.state = 'pending';
+      for (const item of nr.items) if (item.state === 'running') this.resetForRerun(item);
     }
     for (const edge of Object.values(run.edges)) if (edge.status === 'running') edge.status = 'pending';
     this.v2.saveRun(run);
+  }
+
+  /** 重新排队前清掉上一轮的重试/补正状态；自动重试预算随显式恢复刷新。 */
+  resetForRerun(item) {
+    item.state = 'pending';
+    delete item.autoRetries;
+    delete item.failure;
+    delete item.remediation;
   }
 
   async region(run, ids, entries, loop) {
@@ -288,7 +355,7 @@ export class RunEngine {
       if (!nr.items.length) nr.items = nr.plan.map((plan, index) => ({id: randomUUID(), key: plan.key ?? `work_${index + 1}`, dependsOn: plan.dependsOn ?? [], contract: plan.contract ?? null, role: 'work', identityId: plan.identityId,
         duties: plan.duties, access: plan.access, state: 'pending', session: null, output: '', parsed: null,
         error: '', callIds: [], startedAt: null, endedAt: null}));
-      for (const item of nr.items) if (item.state === 'running' || item.state === 'interrupted') item.state = 'pending';
+      for (const item of nr.items) if (item.state === 'running' || item.state === 'interrupted') this.resetForRerun(item);
       nr.items.forEach((item, index) => {item.key ??= `work_${index + 1}`; item.dependsOn ??= [];});
       const active = new Set();
       while (!this.signal.aborted) {
@@ -326,7 +393,8 @@ export class RunEngine {
           this.v2.saveRun(run);
           return;
         }
-        for (const item of targets) {item.state = 'pending'; item.output = ''; item.parsed = null; item.error = ''; item.waitingForUser = false;}
+        for (const item of targets) {item.state = 'pending'; item.output = ''; item.parsed = null; item.error = ''; item.waitingForUser = false;
+          delete item.autoRetries; delete item.failure; delete item.remediation;}
         nr.state = 'running';
         return this.stage(run, node);
       }
@@ -346,7 +414,19 @@ export class RunEngine {
       session: null, callIds: []};
     const result = await this.invoke(run, node, nr, coordinator, meta, prompt, 'read', this.currentRound(run, node.id));
     if (!result || result.interrupted) return null;
-    const parsed = parseStructured(result.text);
+    let parsed = parseStructured(result.text);
+    // 拆分结果无法解析或缺少工作项时先在原会话补正；数量超限、依赖成环等结构性问题仍直接失败。
+    if (parsed.status !== 'blocked') {
+      const recheck = candidate => splitFormatIssues(candidate, identities);
+      const issues = recheck(parsed);
+      if (issues.length) {
+        const outcome = await this.remediate(run, node, nr, coordinator, meta, {text: result.text, parsed}, issues,
+          {access: 'read', round: this.currentRound(run, node.id), recheck});
+        if (outcome.interrupted) return null;
+        if (outcome.blocked) throw new Error(outcome.parsed.summary || '协调 Agent 无法拆分本环节工作');
+        if (outcome.result) parsed = outcome.result.parsed;
+      }
+    }
     if (parsed.status === 'blocked') throw new Error(parsed.summary || '协调 Agent 无法拆分本环节工作');
     if (!parsed.structured || !Array.isArray(parsed.data.items) || !parsed.data.items.length) {
       throw new Error('协调 Agent 未返回有效的工作项 JSON');
@@ -390,14 +470,12 @@ export class RunEngine {
     try {access = this.effectiveAccess(run, node, identity, item.access);}
     catch (error) {return {ok: false, reason: `续轮访问方式无效：${error.message}，原结果保留，消息仍未送达`};}
     if (!item.session?.id || !item.session?.binding) return {ok: false, reason: '续轮工作项缺少可复用的原 Agent 会话，原结果保留，消息仍未送达'};
+    if (item.session.executionMode && item.session.executionMode !== 'protocol') return {ok: false, reason: '原会话不支持协议续轮，原结果保留，消息仍未送达'};
     try {
       const override = this.stageOverride(node);
       const target = run.targets?.[`${node.id}:${identity.id}`] ?? await this.v2.hub.resolve(identity.model, identity.model, {stageOverride: override});
       const tools = target.backend === 'dsh' ? identity.tools.dsh : [];
-      const executionMode = this.resolveExecutionMode.run({node, item, config: run.config});
-      // 终端绑定依赖实际执行方式；与主调用的 scope 计算保持一致。
-      const scope = executionMode === 'terminal' ? JSON.stringify([run.id, node.id, item.id]) : undefined;
-      const binding = this.v2.hub.binding({target, identity, tools, access, scope});
+      const binding = this.v2.hub.binding({target, identity, tools, access});
       if (binding !== item.session.binding) return {ok: false, reason: '续轮工作项原会话 binding 已变化，不能安全续轮，原结果保留，消息仍未送达'};
     } catch (error) {
       return {ok: false, reason: `无法核验续轮工作项原会话：${error.message}，原结果保留，消息仍未送达`};
@@ -451,35 +529,27 @@ export class RunEngine {
       result = await this.invoke(run, node, nr, identity, item, prompt, access, this.currentRound(run, node.id), Boolean(contract), writeScope);
     } catch (error) {
       if (this.signal.aborted) {item.state = 'interrupted'; return;}
-      // 卡死自动重试一次：多数无响应是偶发的，重来一次通常能恢复。
-      // 写入环节已产生调用记录时，先要求 Agent 核对现状，避免重复改动。
-      if (error.code === 'DSHO_STALLED' && !item.stallRetried) {
-        item.stallRetried = true;
-        const touched = (run.calls ?? []).some(call => call.nodeId === node.id && call.itemId === item.id && (call.toolCalls ?? []).length);
-        const retryPrompt = access === 'write' && touched
-          ? `${prompt}\n\n# 上一次尝试被中断\n上一次调用长时间无响应已中止，可能已产生部分改动。先核对当前文件状态，只补做尚未完成的部分，不要重复已完成的修改。`
-          : `${prompt}\n\n# 上一次尝试被中断\n上一次调用长时间无响应已中止，重试本次工作。`;
-        this.v2.record(run, 'stall-retry', `「${node.title}」调用无响应，自动重试一次`, {nodeId: node.id, itemId: item.id});
-        try {
-          result = await this.invoke(run, node, nr, identity, item, retryPrompt, access, this.currentRound(run, node.id), Boolean(contract), writeScope);
-        } catch (retryError) {
-          if (this.signal.aborted) {item.state = 'interrupted'; return;}
-          item.state = 'failed';
-          item.error = bounded(`重试后仍失败：${retryError.message}`, 4000);
-          item.endedAt = now();
-          this.v2.saveRun(run);
-          return;
-        }
-        // 重试成功：继续走后续的完成流程。
-      } else {
-        item.state = 'failed'; item.error = bounded(error.message, 4000); item.endedAt = now();
-        this.v2.saveRun(run);
-        return;
-      }
+      // 失败分类决定自动重试：取消/授权/超时/业务失败不重试；卡死与连接失败限次重试。
+      const retry = await this.autoRetry(run, node, nr, identity, item, prompt, access, contract, writeScope, error);
+      if (retry.interrupted || !retry.result) return;
+      result = retry.result;
     }
     if (!result || result.interrupted) {item.state = 'interrupted'; return;}
     item.sessionReuseRequired = false;
     this.v2.markMessagesDelivered?.(run, channelMessages.map(message => message.id), {nodeId: node.id, itemId: item.id});
+    // 结果补正：工作已完成但最终回复无法接收时，在原会话中限次整理已有结果，不重新执行业务。
+    if (result.parsed.status !== 'blocked') {
+      const exposeDirect = !node.summaryIdentityId && nr.items.filter(entry => entry.role !== 'summary').length === 1;
+      const recheck = candidate => this.remediationIssues(node, nr, candidate, {contract, exposeDirect});
+      const issues = recheck(result.parsed);
+      if (issues.length) {
+        const outcome = await this.remediate(run, node, nr, identity, item, result, issues,
+          {access, round: this.currentRound(run, node.id), leased: Boolean(contract), scope: writeScope, recheck});
+        if (outcome.interrupted) {item.state = 'interrupted'; return;}
+        if (outcome.blocked) result = {...result, parsed: outcome.parsed};
+        else if (outcome.result) result = outcome.result;
+      }
+    }
     item.state = result.parsed.status === 'blocked' ? 'blocked' : 'completed';
     item.output = bounded(result.text);
     item.parsed = result.parsed;
@@ -498,7 +568,9 @@ export class RunEngine {
         if (after?.gaps.length) throw Error('执行后产物审计不完整，不能宣称完成');
         const currentReview = await this.reviewBindings(run, node, identity.id, contract);
         if (digest(reviewed) !== digest(currentReview)) throw Error('被审产物或执行版本在审查期间变化，需要重新审查');
-        const calls = run.calls.filter(call => call.attemptId === item.activeAttemptId);
+        // 重试与补正会产生多个尝试；工具证据按工作项全部尝试聚合，避免补正轮丢失原执行的浏览器证据。
+        const attemptIds = new Set(item.remediation?.attemptIds?.length ? item.remediation.attemptIds : [item.activeAttemptId]);
+        const calls = run.calls.filter(call => attemptIds.has(call.attemptId));
         const browserTools = calls.some(call => call.toolCalls?.some(isBrowserTool));
         const gate = evaluateCompletion(contract, result.parsed, {changedPaths: after ? changedBetween(before, after) : [], artifactFiles: after?.files, browserTools,
           planningTargets: run.workflow.nodes.filter(stage => stage.contract?.sourceId === node.id)});
@@ -537,7 +609,7 @@ export class RunEngine {
     return 'write';
   }
 
-  async invoke(run, node, nr, identity, item, prompt, access, round, leased = false, scope) {
+  async invoke(run, node, nr, identity, item, prompt, access, round, leased = false, scope, options = {}) {
     if (this.signal.aborted) return {interrupted: true};
     const attemptId = randomUUID();
     item.activeAttemptId = attemptId;
@@ -545,25 +617,23 @@ export class RunEngine {
     run.executions += 1;
     const override = this.stageOverride(node);
     const target = run.targets?.[`${node.id}:${identity.id}`] ?? await this.v2.hub.resolve(identity.model, identity.model, {stageOverride: override});
-    await this.v2.preflightTools(run, [{identity, access}], target, this.parentAgent);
-    const tools = target.backend === 'dsh' ? identity.tools.dsh : [];
-    const executionMode = this.resolveExecutionMode.run({node, item, config: run.config});
-    const binding = this.v2.hub.binding({target, identity, tools, access,
-      scope: executionMode === 'terminal' ? JSON.stringify([run.id, node.id, item.id]) : undefined});
-    const previous = item.session?.binding === binding ? item.session : null;
-    const call = {id: randomUUID(), nodeId: node.id, round, itemId: item.id, identityId: identity.id, role: item.role ?? 'work',
+    const toolPolicy = options.role === 'remediation' ? 'none' : undefined;
+    if (!toolPolicy) await this.v2.preflightTools(run, [{identity, access}], target, this.parentAgent);
+    const bindingTools = target.backend === 'dsh' ? identity.tools.dsh : [];
+    const tools = toolPolicy === 'none' ? [] : bindingTools;
+    const executionMode = 'protocol';
+    const binding = this.v2.hub.binding({target, identity, tools: bindingTools, access});
+    const previous = item.session?.binding === binding && (!item.session.executionMode || item.session.executionMode === executionMode) ? item.session : null;
+    const call = {id: randomUUID(), nodeId: node.id, round, itemId: item.id, identityId: identity.id, role: options.role ?? item.role ?? 'work',
       backend: target.backend, model: target.display, preset: target.backend === 'dsh' ? (identity.preset ?? '') : '', sessionId: previous?.id ?? '', status: 'running',
       input: bounded(prompt), output: '', error: '', toolCalls: [], usage: null, startedAt: now(), endedAt: null,
       binding, attemptId};
-    if (executionMode === 'protocol') call.live = {phase: 'waiting', text: '', tools: [], lastActivityAt: call.startedAt};
+    call.live = {phase: 'waiting', text: '', tools: [], lastActivityAt: call.startedAt};
     item.callIds.push(call.id);
     run.calls.push(call);
     this.v2.saveRun(run);
     let release = () => {}, timeoutController, timeoutTimer, stallTimer, liveTimer;
     let signal = this.signal;
-    let remaining = run.config.taskTimeoutMs;
-    let deadline = 0;
-    let permissionCount = 0;
     // 卡死检测：任何后端事件都会刷新心跳；超过 stallMs 毫无动静就中断，
     // 由上层决定是否重试，避免为了一个沉默的调用干等到总超时。
     const stallMs = run.config.stallTimeoutMs ?? 0;
@@ -585,8 +655,7 @@ export class RunEngine {
       release = leased ? () => {} : await this.acquire(identity.id, access, node.id, this.signal);
       timeoutController = new AbortController();
       const expire = () => timeoutController.abort(new Error('调用超时'));
-      deadline = Date.now() + remaining;
-      timeoutTimer = setTimeout(expire, remaining);
+      timeoutTimer = setTimeout(expire, run.config.taskTimeoutMs);
       // 卡死计时器：与总超时并存，先到者生效。
       const armStall = () => {
         if (!stallMs) return;
@@ -601,50 +670,42 @@ export class RunEngine {
       };
       armStall();
       signal = AbortSignal.any([this.signal, timeoutController.signal]);
-      const invocation = this.v2.hub.invoke({target, identity, tools, access, scope, prompt, cwd: run.cwd, signal, binding,
+      const invocation = Promise.resolve(this.v2.hub.invoke({target, identity, tools, access, scope, toolPolicy, prompt, cwd: run.cwd, signal, binding,
         previousSession: previous, parent: this.parentAgent, executionMode,
-        terminalInfo: {version: 2, owner: run.owner, runId: run.id, taskId: node.id, nodeId: node.id,
+        callInfo: {owner: run.owner, runId: run.id, nodeId: node.id,
           itemId: item.id, callId: call.id, title: `${node.title} · ${identity.name}`, phase: item.role === 'summary' ? '汇总' : item.role === 'coordinator' ? '拆分' : '执行'},
-        onAttention: error => {if (isCurrent()) {run.blockedReason=error.message;this.v2.saveRun(run);this.v2.control(run.id, run.owner, 'pause');}},
-        onPermissionWait: waiting => {
+        onStart: ({sessionId}) => {
           if (!isCurrent()) return;
-          if (waiting) {
-            if (permissionCount++ === 0) {
-              clearTimeout(timeoutTimer);
-              remaining = Math.max(0, deadline - Date.now());
-            }
-            call.waitingForApproval = true;
-          } else {
-            if (permissionCount === 0) return;
-            permissionCount -= 1;
-            if (permissionCount === 0) {
-              delete call.waitingForApproval;
-              if (!signal.aborted) {
-                deadline = Date.now() + remaining;
-                timeoutTimer = setTimeout(expire, remaining);
-              }
-            }
-          }
+          call.sessionId = sessionId;
+          if (target.backend === 'dsh') item.session = {id: sessionId, binding, provider: target.backend, executionMode};
           this.v2.saveRun(run);
         },
-        onStart: ({sessionId}) => {if (!isCurrent()) return; call.sessionId = sessionId; this.v2.saveRun(run);},
         onEvent: event => {
           if (!isCurrent()) return;
           lastActivity = Date.now();
           armStall();
           if (event.type === 'native' && updateLiveState(call, event.event)) scheduleLive();
-          if (event.type === 'terminal') {call.terminalId = event.terminal.id; this.v2.saveRun(run);}
           if (event.type === 'session') {
             item.session = event.session;
             call.sessionId = event.session?.id ?? call.sessionId;
             this.v2.saveRun(run);
           }
-        }});
+        }}));
       let aborted;
       const stop = new Promise((_, reject) => {aborted = () => reject(signal.reason ?? new Error('已取消')); signal.addEventListener('abort', aborted, {once: true}); if (signal.aborted) aborted();});
-      try {result = await Promise.race([invocation, stop]);} finally {signal.removeEventListener('abort', aborted);}
+      try {
+        result = await Promise.race([invocation, stop]);
+      } catch (error) {
+        if (signal.aborted) await this.waitForCleanup(invocation);
+        throw error;
+      } finally {signal.removeEventListener('abort', aborted);}
       if (!isCurrent()) return {interrupted: true};
     } catch (error) {
+      if (error.code === 'ORCHESTRATOR_CLEANUP_FAILED') {
+        this.cleanupError = error;
+        if (!error.cleanupTimedOut) this.cleanupFailure = error;
+        this.stopController.abort(error);
+      }
       call.status = this.signal.aborted ? 'interrupted' : 'failed';
       const detail = timeoutController?.signal.aborted && !this.signal.aborted && error.message === '调用超时'
         ? `调用超时（${run.config.taskTimeoutMs}ms）` : error.message;
@@ -679,6 +740,178 @@ export class RunEngine {
     call.usage = result.usage ?? null;
     this.v2.saveRun(run);
     return {text, parsed: parseStructured(text), interrupted: false};
+  }
+
+  /** 下游条件分支与循环退出实际读取本节点结果的字段路径；review 合同节点在收口时另行合成 verdict 等字段。 */
+  requiredOutputPaths(node, nr) {
+    const synthesized = nr?.contract?.kind === 'review' ? new Set(['data.verdict', 'data.approved', 'data.findings']) : new Set();
+    const paths = new Set();
+    for (const candidate of this.compiled.nodes.values()) {
+      if (candidate.type === 'condition' && candidate.sourceId === node.id) {
+        for (const branch of candidate.branches) {
+          if (branch.id === candidate.defaultBranchId || !branch.path || branch.op === 'exists' || synthesized.has(branch.path)) continue;
+          paths.add(branch.path);
+        }
+      }
+      if (candidate.type === 'loop' && candidate.exitSourceId === node.id
+        && candidate.exitPath && candidate.exitOp !== 'exists' && !synthesized.has(candidate.exitPath)) paths.add(candidate.exitPath);
+    }
+    return [...paths];
+  }
+
+  /** 结果格式问题清单：未结构化、缺少合同必填字段，或缺少下游条件/循环需要的字段。业务结论不在此列。 */
+  remediationIssues(node, nr, parsed, {contract, exposeDirect}) {
+    const issues = formatIssues(contract ?? null, parsed);
+    if (issues.length || !parsed?.structured || !exposeDirect) return issues;
+    for (const path of this.requiredOutputPaths(node, nr)) {
+      if (!readPath(parsed, path).found) issues.push(`下游条件或循环退出需要字段 ${path}，结果中缺失`);
+    }
+    return issues;
+  }
+
+  /**
+   * 结果补正：工作已完成但最终回复无法接收时，在原会话中请 Agent 重新整理已有结果。
+   * 只处理格式问题；补正调用禁用全部工具，补正后的结果仍要经过既有成果、
+   * 证据与独立复审核验。原始输出全程保留；次数用尽或会话不可恢复时按原结果收口并记录原因。
+   * @returns {{interrupted?: true, blocked?: true, parsed?: object, result?: object}}
+   *   interrupted=补正被中止；blocked=Agent 补正时如实报告阻塞；result=补正成功的新结果；
+   *   空对象=补正失败或被跳过，调用方沿用原结果。
+   */
+  async remediate(run, node, nr, identity, item, result, issues, {access, round, leased = false, scope, recheck}) {
+    const state = {status: 'pending', attempts: 0, issues, reason: '',
+      originalOutput: bounded(result.text), attemptIds: [item.activeAttemptId].filter(Boolean), at: now()};
+    item.remediation = state;
+    const target = run.targets?.[`${node.id}:${identity.id}`] ?? await this.v2.hub.resolve(identity.model, identity.model, {stageOverride: this.stageOverride(node)});
+    if (target.backend !== 'dsh') {
+      state.status = 'skipped';
+      state.reason = '当前 CLI 后端不支持在原会话中禁用全部工具，已保留原始输出';
+      this.v2.record(run, 'remediation', `「${node.title}」${state.reason}`, {nodeId: node.id, itemId: item.id});
+      this.v2.saveRun(run);
+      return {};
+    }
+    if (!item.session?.id) {
+      state.status = 'skipped';
+      state.reason = '没有可恢复的原 Agent 会话，无法补正；已保留原始输出';
+      this.v2.record(run, 'remediation', `「${node.title}」${state.reason}`, {nodeId: node.id, itemId: item.id});
+      this.v2.saveRun(run);
+      return {};
+    }
+    let currentIssues = issues;
+    while (state.attempts < MAX_REMEDIATION_ATTEMPTS && currentIssues.length && !this.signal.aborted) {
+      state.attempts += 1;
+      const prompt = buildRemediationPrompt({issues: currentIssues, previousOutput: result.text});
+      this.v2.record(run, 'remediation', `「${node.title}」结果补正（第 ${state.attempts} 次）：${currentIssues.join('；')}`,
+        {nodeId: node.id, itemId: item.id});
+      let next;
+      try {
+        next = await this.invoke(run, node, nr, identity, item, prompt, access, round, leased, scope, {role: 'remediation'});
+      } catch (error) {
+        if (this.signal.aborted) {
+          state.status = 'interrupted'; state.reason = '补正被中断';
+          this.v2.saveRun(run);
+          return {interrupted: true};
+        }
+        const policy = classifyFailure(error, {access});
+        state.status = 'failed';
+        state.reason = `补正调用失败（${policy.label}）：${error.message}`;
+        break;
+      }
+      if (item.activeAttemptId && !state.attemptIds.includes(item.activeAttemptId)) state.attemptIds.push(item.activeAttemptId);
+      if (!next || next.interrupted) {
+        if (this.signal.aborted) {
+          state.status = 'interrupted'; state.reason = '补正被中断';
+          this.v2.saveRun(run);
+          return {interrupted: true};
+        }
+        state.status = 'failed';
+        state.reason = '补正调用被中断，保留原始输出';
+        break;
+      }
+      if (next.parsed.status === 'blocked') {
+        state.status = 'failed';
+        state.reason = `Agent 在补正时明确阻塞：${next.parsed.summary || '未说明原因'}`;
+        this.v2.record(run, 'remediation', `「${node.title}」${state.reason}`, {nodeId: node.id, itemId: item.id});
+        this.v2.saveRun(run);
+        return {blocked: true, parsed: next.parsed};
+      }
+      const nextIssues = recheck(next.parsed);
+      if (!nextIssues.length) {
+        state.status = 'ok';
+        state.issues = [];
+        state.reason = '';
+        this.v2.record(run, 'remediation', `「${node.title}」结果补正成功；补正结果仍需通过既有成果核验`, {nodeId: node.id, itemId: item.id});
+        this.v2.saveRun(run);
+        return {result: next};
+      }
+      currentIssues = nextIssues;
+      state.issues = nextIssues;
+    }
+    if (state.status === 'pending') {
+      if (this.signal.aborted) {
+        state.status = 'interrupted'; state.reason = '补正被中断';
+        this.v2.saveRun(run);
+        return {interrupted: true};
+      }
+      state.status = 'failed';
+      state.reason = `补正 ${state.attempts} 次后仍无法接收：${currentIssues.join('；')}`;
+    }
+    this.v2.record(run, 'remediation', `「${node.title}」${state.reason}；已保留原始输出`, {nodeId: node.id, itemId: item.id});
+    this.v2.saveRun(run);
+    return {};
+  }
+
+  /**
+   * 失败分类后的自动重试：按失败类型决定是否重试、使用哪个会话、重试次数与间隔。
+   * 用户取消与需要人工处理的失败永不自动重试；写入工作项重试时，
+   * 重试提示词要求先核对当前状态，只补做未完成部分，避免重复修改。
+   * @returns {{result?: object, interrupted?: true, failed?: true}} 状态均已写入 item。
+   */
+  async autoRetry(run, node, nr, identity, item, prompt, access, contract, writeScope, error) {
+    const policy = classifyFailure(error, {access});
+    const used = item.autoRetries?.[policy.kind] ?? 0;
+    item.failure = {kind: policy.kind, label: policy.label, error: bounded(error.message, 4000),
+      reason: policy.explain, autoRetried: false, at: now()};
+    if (!policy.retryable || used >= policy.maxAutoRetries) {
+      item.state = 'failed';
+      item.error = bounded(`[${policy.label}] ${error.message}`, 4000);
+      item.endedAt = now();
+      this.v2.record(run, 'failure', `「${node.title}」${policy.label}：${error.message}（${policy.explain}）`,
+        {nodeId: node.id, itemId: item.id, kind: policy.kind});
+      this.v2.saveRun(run);
+      return {failed: true};
+    }
+    item.autoRetries = {...(item.autoRetries ?? {}), [policy.kind]: used + 1};
+    // 会话恢复失败且允许重试时只针对只读项：写入项换新会话会丢失上下文，可能重复业务操作。
+    if (policy.newSession) {item.session = null; item.sessionReuseRequired = false;}
+    const retryPrompt = access === 'write'
+      ? `${prompt}\n\n# 上一次尝试被中断\n上一次调用因「${policy.label}」被中止，可能已产生部分改动。先核对当前文件状态与已有修改，只补做尚未完成的部分，不要重复已完成的修改。`
+      : `${prompt}\n\n# 上一次尝试被中断\n上一次调用因「${policy.label}」被中止，重试本次工作。`;
+    this.v2.record(run, policy.kind === FAILURE_KINDS.stalled ? 'stall-retry' : 'auto-retry',
+      `「${node.title}」${policy.label}，自动重试（第 ${used + 1}/${policy.maxAutoRetries} 次）`,
+      {nodeId: node.id, itemId: item.id, kind: policy.kind});
+    if (policy.retryDelayMs > 0) {
+      try {await this.sleep(policy.retryDelayMs, this.signal);}
+      catch {item.state = 'interrupted'; this.v2.saveRun(run); return {interrupted: true};}
+    }
+    if (this.signal.aborted) {item.state = 'interrupted'; this.v2.saveRun(run); return {interrupted: true};}
+    try {
+      const result = await this.invoke(run, node, nr, identity, item, retryPrompt, access, this.currentRound(run, node.id), Boolean(contract), writeScope);
+      item.failure = {...item.failure, autoRetried: true};
+      if (!result || result.interrupted) {item.state = 'interrupted'; this.v2.saveRun(run); return {interrupted: true};}
+      return {result};
+    } catch (retryError) {
+      if (this.signal.aborted) {item.state = 'interrupted'; return {interrupted: true};}
+      const retryPolicy = classifyFailure(retryError, {access});
+      item.failure = {kind: retryPolicy.kind, label: retryPolicy.label, error: bounded(retryError.message, 4000),
+        reason: retryPolicy.explain, autoRetried: true, at: now()};
+      item.state = 'failed';
+      item.error = bounded(`重试后仍失败：${retryError.message}`, 4000);
+      item.endedAt = now();
+      this.v2.record(run, 'failure', `「${node.title}」重试后仍失败（${retryPolicy.label}）：${retryError.message}`,
+        {nodeId: node.id, itemId: item.id, kind: retryPolicy.kind});
+      this.v2.saveRun(run);
+      return {failed: true};
+    }
   }
 
   stageOverride(node) {
@@ -742,8 +975,20 @@ export class RunEngine {
       const prompt = buildSummaryPrompt({identity: summaryIdentity, stage: node, goal: run.goal,
         upstream: this.upstream(run, node.id, null), items});
       const summaryItem = {id: randomUUID(), role: 'summary', duties: '汇总环节结果', access: 'read', callIds: [], session: null};
-      const result = await this.invoke(run, node, nr, summaryIdentity, summaryItem, prompt, 'read', this.currentRound(run, node.id));
+      let result = await this.invoke(run, node, nr, summaryIdentity, summaryItem, prompt, 'read', this.currentRound(run, node.id));
       if (!result || result.interrupted) {nr.state = 'interrupted'; return;}
+      // 汇总结果直接暴露给下游条件与循环退出；无法解析或缺字段时先在原会话补正。
+      if (result.parsed.status !== 'blocked') {
+        const recheck = candidate => this.remediationIssues(node, nr, candidate, {contract: null, exposeDirect: true});
+        const issues = recheck(result.parsed);
+        if (issues.length) {
+          const outcome = await this.remediate(run, node, nr, summaryIdentity, summaryItem, result, issues,
+            {access: 'read', round: this.currentRound(run, node.id), recheck});
+          if (outcome.interrupted) {nr.state = 'interrupted'; return;}
+          if (outcome.blocked) result = {...result, parsed: outcome.parsed};
+          else if (outcome.result) result = outcome.result;
+        }
+      }
       if (result.parsed.status === 'blocked') {nr.state = 'blocked'; nr.error = result.parsed.summary;
         run.blockedReason = `「${node.title}」${result.parsed.summary || '汇总结果明确阻塞'}`; return;}
       parsed = result.parsed;
@@ -902,6 +1147,7 @@ export class RunEngine {
   }
 
   async verdict(run) {
+    if (this.cleanupError) return {status: 'failed', reason: this.cleanupError.message};
     if (this.signal.aborted) return {status: 'interrupted'};
     const states = Object.values(run.nodes).map(nr => nr.state);
     if (states.includes('failed')) {

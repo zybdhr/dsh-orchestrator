@@ -119,6 +119,18 @@ test('写工作项续轮校验原 session binding，漂移时保留结果并阻�
   assert.match(result.reason, /binding 已变化/);
 });
 
+test('旧 terminal 配置下续轮 binding 不包含终端 scope', async () => {
+  const identity = {id: 'writer', model: {backend: 'dsh', provider: 'provider', model: 'model'}, tools: {dsh: []}};
+  const bindingArgs = [];
+  const v2 = {hub: {resolve: async () => ({backend: 'dsh'}), binding: args => {bindingArgs.push(args); return 'stable-binding';}}};
+  const engine = new RunEngine(v2);
+  const result = await engine.checkContinuation({id: 'run-1', config: {executionMode: 'terminal'}}, {id: 'node-1'},
+    {id: 'item-1', access: 'write', session: {id: 'session-1', binding: 'stable-binding'}}, identity);
+  assert.equal(result.ok, true);
+  assert.equal(bindingArgs.length, 1);
+  assert.equal(bindingArgs[0].scope, undefined);
+});
+
 test('读工作项续轮同样拒绝缺失原 session，避免冒充恢复上下文', async () => {
   const identity = {id: 'reader', model: {backend: 'dsh', provider: 'provider', model: 'model'}, tools: {dsh: []}};
   const engine = new RunEngine({hub: {resolve: async () => ({backend: 'dsh'}), binding: () => 'reader:read'}});

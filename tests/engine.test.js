@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync, rmSync, readFileSync} from 'node:fs';
+import {mkdtempSync, rmSync, readFileSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Orchestrator, validateGraph, parseReview, Store} from '../src/engine.js';
@@ -35,39 +35,6 @@ function fixture(t, execute, config) {
   const create = tasks => engine.create({owner: 'parent', goal: '测试目标', cwd: root, tasks});
   return {engine, root, calls, create, adapter};
 }
-
-test('原生授权等待暂停整个编排，不重试执行，也不触发下游', async t => {
-  const {engine, create, calls} = fixture(t, async args => {
-    const error = Object.assign(new Error('等待 Bash 执行授权，请进入终端'), {code: 'ORCHESTRATOR_APPROVAL_REQUIRED'});
-    args.onAttention(error); throw error;
-  });
-  const run = create([task('a'), task('b', {dependsOn: ['a']})]);
-  const state = await engine.run(run.id, 'parent', {});
-  assert.equal(state.status, 'paused'); assert.equal(calls.length, 1);
-  assert.equal(state.tasks[0].state, 'interrupted'); assert.match(state.tasks[0].error, /执行授权/);
-  assert.equal(state.tasks[1].state, 'pending');
-  assert.equal(state.calls[0].status, 'interrupted'); assert.equal(state.calls[0].failureCode, 'ORCHESTRATOR_APPROVAL_REQUIRED');
-  assert(state.events.some(event => event.type === 'approval-required'));
-});
-
-test('DSH 选项等待不消耗执行时限，回答后在同次调用继续', async t => {
-  let ready = Promise.withResolvers(), answer = Promise.withResolvers();
-  const {engine, create, calls} = fixture(t, async args => {
-    if (args.label.startsWith('执行')) {
-      args.onPermissionWait(true); ready.resolve();
-      await answer.promise; args.onPermissionWait(false); args.signal.throwIfAborted();
-      return {stopReason: 'completed', text: '执行完成'};
-    }
-    return approval;
-  }, {taskTimeoutMs: 1000});
-  const run = create([task('a')]), pending = engine.run(run.id, 'parent', {});
-  await ready.promise; await pause(1200);
-  assert.equal(calls[0].signal.aborted, false);
-  assert.equal(engine.snapshot(run.id, 'parent').calls[0].waitingForApproval, true);
-  answer.resolve(); const state = await pending;
-  assert.equal(state.status, 'completed'); assert.equal(state.calls.length, 2);
-  assert.equal(state.calls[0].waitingForApproval, undefined);
-});
 
 test('拒绝循环、重复 id、缺失依赖和缺少验收条件', () => {
   assert.throws(() => validateGraph([task('a', {dependsOn: ['b']}), task('b', {dependsOn: ['a']})]), /循环/);
@@ -451,15 +418,22 @@ test('首次读取原生目录合并并发请求，保留旧配置但不把 Clau
   await engine.refreshModels(); assert.equal(reads, 2);
 });
 
-test('执行方式留空表示按后端默认，不能因配置为空导致插件初始化崩溃', async t => {
-  // 回归：v1 校验曾只接受 terminal/protocol，留空会让 apply 直接抛错，整个插件判为未激活。
+test('旧 terminal 配置在初始化时迁移为 protocol', async t => {
   const root = mkdtempSync(join(tmpdir(), 'dsh-orchestrator-mode-'));
   const adapter = {providers: () => ['codex'], modelCatalog: () => ({codex: {models: [], efforts: []}})};
   for (const executionMode of ['', 'protocol', 'terminal', undefined]) {
     const engine = new Orchestrator({root: join(root, String(executionMode)), adapter, config: {executionMode}});
-    assert.ok(['', 'protocol', 'terminal'].includes(engine.config.executionMode ?? ''), String(executionMode));
+    assert.equal(engine.config.executionMode, 'protocol', String(executionMode));
     await engine.close();
   }
-  assert.throws(() => new Orchestrator({root: join(root, 'bad'), adapter, config: {executionMode: 'pty'}}), /执行方式必须是/);
+  const storedRoot = join(root, 'stored-terminal');
+  const storedEngine = new Orchestrator({root: storedRoot, adapter, config: {executionMode: 'protocol'}});
+  const stored = {...storedEngine.config, executionMode: 'terminal'};
+  await storedEngine.close();
+  writeFileSync(join(storedRoot, 'settings.json'), JSON.stringify(stored));
+  const migratedEngine = new Orchestrator({root: storedRoot, adapter});
+  assert.equal(migratedEngine.config.executionMode, 'protocol', '旧 settings.json 中的 terminal 设置会迁移');
+  await migratedEngine.close();
+  assert.throws(() => new Orchestrator({root: join(root, 'bad'), adapter, config: {executionMode: 'pty'}}), /执行方式配置无效/);
   rmSync(root, {recursive: true, force: true});
 });

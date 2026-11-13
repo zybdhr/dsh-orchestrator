@@ -5,14 +5,12 @@ import {V2Store, STORE_VERSION, LIMITS} from './store.js';
 import {assert, bounded, clone, collaborationWorkflow, compileWorkflow, defaultWorkflow, dynamicWorkflow, fullstackWorkflow, fullstackIdentities, legacyIdentities, now, normalizeIdentity,
   normalizeModel, normalizeTools, parseStructured, validateWorkflow, workflowNodeShortTitle} from './schema.js';
 import {NativeAgentDriver, probeNative} from './native.js';
-import {BackendHub, assertExecutionEnvironment, resolveExecutionMode} from './backends.js';
+import {BackendHub, resolveExecutionMode} from './backends.js';
 import {RunEngine} from './runner.js';
 import {buildDraftPrompt} from './prompts.js';
 import {stringList} from './quality.js';
 import {SessionWorkflowEntry} from './session-entry.js';
-import {canRetryTerminalBootstrap} from './terminal-control.js';
 import {requirementsRecheckNode, canReviseStage} from './requirements-review.js';
-import {recoverAuthorizationTimeout} from './permission-timeout-recovery.js';
 import {queueSessionNotification} from './session-notifications.js';
 import {normalizeSessionTools} from './session-preset.js';
 
@@ -38,7 +36,7 @@ export class OrchestratorV2 {
     this.configPath = join(root, 'config-v2.json');
     this.metaPath = join(root, 'v2-meta.json');
     this.config = this.loadConfig();
-    this.engine = new RunEngine(this, {resolveExecutionMode: args => resolveExecutionMode({...args, hasTerminals: Boolean(adapter.terminals)})});
+    this.engine = new RunEngine(this);
     this.seed();
     const templates = this.store.workflowsDoc();
     let addedShortTitles = false;
@@ -55,10 +53,9 @@ export class OrchestratorV2 {
 
   loadConfig() {
     const stored = existsSync(this.configPath) ? JSON.parse(readFileSync(this.configPath, 'utf8')) : {};
-    // executionMode 留空表示按后端默认：CLI 走原生协议，避免共享构建默认进入 PTY 依赖环境。
     const config = {maxConcurrency: 2, identityConcurrency: 1, maxExecutions: 60, taskTimeoutMs: 600000,
       // 卡死判定：调用持续这么久没有任何进展就中断并重试一次（0 表示关闭）。
-      stallTimeoutMs: 300000, executionMode: '', ...stored};
+      stallTimeoutMs: 300000, executionMode: 'protocol', ...stored};
     if (!existsSync(this.configPath)) {config.maxConcurrency = Math.min(2, this.v1.config.maxConcurrency);
       config.maxExecutions = Math.max(2, this.v1.config.maxExecutions); config.taskTimeoutMs = this.v1.config.taskTimeoutMs;
       config.executionMode = this.v1.config.executionMode;}
@@ -72,18 +69,18 @@ export class OrchestratorV2 {
     assert(Number.isInteger(identityConcurrency) && identityConcurrency >= 1 && identityConcurrency <= 4, '身份并发必须为 1–4');
     assert(Number.isInteger(maxExecutions) && maxExecutions >= 2 && maxExecutions <= 200, '执行次数上限必须为 2–200');
     assert(Number.isInteger(taskTimeoutMs) && taskTimeoutMs >= 1000 && taskTimeoutMs <= 3600000, '单次超时必须为 1 秒–1 小时');
-    assert(['terminal', 'protocol', ''].includes(config.executionMode ?? ''), '执行方式必须是 terminal、protocol 或留空按后端默认');
+    assert(['terminal', 'protocol', ''].includes(config.executionMode ?? ''), '执行方式配置无效');
     const stallTimeoutMs = config.stallTimeoutMs === undefined || config.stallTimeoutMs === null || config.stallTimeoutMs === ''
       ? 300000 : Number(config.stallTimeoutMs);
     assert(Number.isInteger(stallTimeoutMs) && stallTimeoutMs >= 0 && stallTimeoutMs <= 3600000, '卡死判定必须为 0（关闭）或 1 秒–1 小时');
     const sessionTools = normalizeSessionTools(config.sessionTools);
     return {maxConcurrency, identityConcurrency, maxExecutions, taskTimeoutMs, stallTimeoutMs,
-      executionMode: config.executionMode ?? '', sessionTools};
+      executionMode: 'protocol', sessionTools};
   }
 
   updateConfig(patch) {
     assert(patch && typeof patch === 'object' && Object.keys(patch).every(key =>
-      ['maxConcurrency', 'identityConcurrency', 'maxExecutions', 'taskTimeoutMs', 'executionMode', 'sessionTools'].includes(key)), '配置包含未知字段');
+      ['maxConcurrency', 'identityConcurrency', 'maxExecutions', 'taskTimeoutMs', 'stallTimeoutMs', 'executionMode', 'sessionTools'].includes(key)), '配置包含未知字段');
     const next = this.validateConfig({...this.config, ...patch});
     this.store.atomic(this.configPath, next);
     this.config = next;
@@ -109,33 +106,11 @@ export class OrchestratorV2 {
       let run;
       try {run = this.store.readRun(id);} catch {continue;}
       let changed = false;
-      const authorizationRecovery = recoverAuthorizationTimeout(run);
-      if (authorizationRecovery.recovered) {
-        changed = true;
-        this.record(run, 'authorization-timeout-recovered', authorizationRecovery.reason, {
-          nodeId: authorizationRecovery.nodeId, itemId: authorizationRecovery.itemId,
-          callId: authorizationRecovery.callId, loopId: authorizationRecovery.loopId,
-        });
-      }
       if (run.status === 'running') {run.status = 'paused'; changed = true;}
       for (const call of run.calls ?? []) if (call.status === 'running') {call.status = 'interrupted'; call.error = '宿主重启，调用已中断'; call.endedAt = now(); changed = true;}
       for (const nodeRun of Object.values(run.nodes ?? {})) {
         if (nodeRun.state === 'running') {nodeRun.state = 'interrupted'; changed = true;}
         for (const item of nodeRun.items ?? []) if (item.state === 'running') {item.state = 'interrupted'; changed = true;}
-        for (const item of nodeRun.items ?? []) {
-          if (item.state !== 'interrupted' || !item.session?.id || item.session.started === true) continue;
-          const call = run.calls?.findLast(value => value.itemId === item.id && value.sessionId === item.session.id && value.terminalId);
-          const terminalRoot = this.adapter?.terminals?.root;
-          if (!terminalRoot || !/^[a-f0-9-]{36}$/.test(call?.terminalId ?? '')) continue;
-          try {
-            const directory = join(terminalRoot, call.terminalId);
-            const identity = JSON.parse(readFileSync(join(directory, 'identity.json'), 'utf8'));
-            const started = JSON.parse(readFileSync(join(directory, 'started.json'), 'utf8'));
-            if (identity.sessionId !== item.session.id || started.sessionId !== item.session.id || started.type !== 'started' || !started.jobId) continue;
-            item.session.started = true;
-            changed = true;
-          } catch {}
-        }
         if (nodeRun.inRound) {changed = true;}
       }
       if (changed) {run.status = run.status === 'running' ? 'paused' : run.status; this.record(run, 'recovered', '宿主重启；中断工作项需要显式确认后恢复');}
@@ -351,9 +326,6 @@ export class OrchestratorV2 {
           if (run.targets[key] && target.backend === 'dsh') await this.hub.resolve({backend:'dsh', provider:target.provider, model:target.model, reasoningEffort:target.reasoningEffort}, entry.identity.model);
           if (run.targets[key] && target.backend !== 'dsh') assert(this.adapter.providers().includes(target.backend), `${target.backend} 后端尚未启用`);
           await this.preflightTools(run, [entry], target, parentAgent);
-          const mode = resolveExecutionMode({node, config: run.config, target});
-          if (target.backend !== 'dsh') assertExecutionEnvironment({mode, backend: target.backend, hasTerminals: Boolean(this.adapter.terminals)});
-          if ((run.contractOverrides?.[node.id]??node.contract)?.browser && target.backend !== 'dsh') assert(mode === 'protocol', `${node.title} 需要工具执行证据，请将该环节的运行方式设为原生协议`);
           run.targets[key] = clone(target);
         } catch (error) {problems.push(`${node.title} · ${entry.identity.name}：${error.message}`);}
       }
@@ -533,27 +505,6 @@ export class OrchestratorV2 {
     this.record(run, 'resume', confirmInterrupted ? '已确认中断写入，从检查点恢复' : '从检查点恢复运行');
     const promise = this.launch(run, parentAgent, confirmInterrupted);
     return {run: this.summary(run), promise};
-  }
-
-  async retryTerminalBootstrap({id,owner}) {
-    assert(!this.active&&!this.starting,'已有运行中的工作流，请先等待结束');
-    const run=this.findOwned(id,owner);
-    assert(canRetryTerminalBootstrap(run),'此运行不是尚未启动 CLI 的归属错误，不能直接重试启动');
-    this.starting=true;
-    try {
-      const result=await this.ctx.get('sessionController').resolveAgent(owner);
-      assert(result.agent,'所属会话不可用，请先打开原会话');
-      await this.preflight(run, result.agent);
-      const starts=new Set(run.workflow.nodes.filter(node=>node.type==='start'&&run.nodes[node.id]?.state==='completed').map(node=>node.id));
-      run.nodes=Object.fromEntries(Object.entries(run.nodes).filter(([nodeId])=>starts.has(nodeId)));
-      run.edges=Object.fromEntries(run.workflow.edges.map(edge=>[edge.id,{status:starts.has(edge.from)?'active':'pending'}]));
-      run.status='running';run.pauseRequested=false;run.cancelRequested=false;run.blockedReason='';run.endedAt=null;
-      this.record(run,'bootstrap-retry','用户重试尚未执行 CLI 的启动故障，保留原失败调用与流程快照');
-      const selection=this.sessionEntry?.entry(owner);
-      if(selection)this.sessionEntry.write({...selection,workflowId:run.workflowId,runId:run.id,error:''});
-      this.launch(run,result.agent,false);
-      return this.summary(run);
-    } finally {this.starting=false;}
   }
 
   async confirmStage({id, owner, nodeId, decision, feedback = '', parentAgent}) {
@@ -770,7 +721,6 @@ export class OrchestratorV2 {
   snapshot(id, owner) {
     const run = this.findOwned(id, owner);
     const value = clone(run);
-    value.canRetryBootstrap = canRetryTerminalBootstrap(run);
     value.requirementsRecheckNode = requirementsRecheckNode(run);
     value.revisionNode = run.workflow.nodes.find(node=>canReviseStage(run,node.id))?.id ?? '';
     value.calls = value.calls.slice(-CALL_LIMIT);

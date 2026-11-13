@@ -3,37 +3,18 @@ import {assert, normalizeModel} from './schema.js';
 import {EFFORTS, findModelByAlias, defaultModelEntry} from '../native-models.js';
 
 export const CAPABILITIES = Object.freeze({
-  dsh: {model: true, scopedTools: true, nativeTools: false, mcp: false, sessions: true, resume: true, cancel: true, terminal: false, structuredOutput: true,
+  dsh: {model: true, scopedTools: true, nativeTools: false, mcp: false, sessions: true, resume: true, cancel: true, structuredOutput: true,
     toolsLabel: 'DSH 注册表动态工具，可勾选与作用域限制'},
-  codex: {model: true, scopedTools: false, nativeTools: true, mcp: true, sessions: true, resume: true, cancel: true, terminal: true, structuredOutput: true,
+  codex: {model: true, scopedTools: false, nativeTools: true, mcp: true, sessions: true, resume: true, cancel: true, structuredOutput: true,
     toolsLabel: 'Codex CLI 原生工具与沙箱；不转接 DSH 工具'},
-  'claude-code': {model: true, scopedTools: false, nativeTools: true, mcp: true, sessions: true, resume: true, cancel: true, terminal: true, structuredOutput: true,
+  'claude-code': {model: true, scopedTools: false, nativeTools: true, mcp: true, sessions: true, resume: true, cancel: true, structuredOutput: true,
     toolsLabel: 'Claude Code 原生工具；仅开放已核实的读写权限与测试授权'},
 });
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
-/**
- * 执行方式解析：配置显式值 > 按后端默认。
- * CLI 后端默认走原生协议（结构化结果 + 工具证据），只有显式选择“可见终端”才走 PTY；
- * 显式“可见终端”但宿主未装配终端时直接失败，不静默降级。
- */
-export const EXECUTION_MODES = Object.freeze(['protocol', 'terminal']);
-export function resolveExecutionMode({node, item, config, target}) {
-  const explicit = node?.executionMode || config?.executionMode || '';
-  const mode = explicit || 'protocol';
-  if (!EXECUTION_MODES.includes(mode)) throw new Error(`未知的执行方式：${mode}`);
-  // 工作项自身锁定过执行方式时以工作项为准，避免续轮改变会话形态。
-  const itemMode = item?.executionMode;
-  if (itemMode && itemMode !== mode) throw new Error(`工作项执行方式 ${itemMode} 与当前配置 ${mode} 不一致，不能续用原会话`);
-  return mode;
-}
-export function assertExecutionEnvironment({mode, backend, hasTerminals}) {
-  if (mode === 'terminal') {
-    if (backend === 'dsh') throw new Error('DSH 原生 Agent 不支持可见终端，请选择协议执行方式');
-    if (!hasTerminals) throw new Error('当前宿主未装配可见子代理终端，请改用协议执行方式');
-  }
-}
+/** 所有后端统一使用原生协议。 */
+export const resolveExecutionMode = () => 'protocol';
 
 /** 统一执行入口：能力查询、目标模型解析、调用与资源释放；后端差异显式标记。 */
 export class BackendHub {
@@ -109,11 +90,12 @@ export class BackendHub {
       identity: identity.id, revision: identity.updatedAt, prompt: identity.prompt, responsibility: identity.responsibility,
       preset: identity.preset ?? '', tools, access, ...(scope ? {scope} : {})});
   }
-  async invoke({target, identity, tools, access, scope, prompt, cwd, signal, binding, previousSession, parent, onStart, onEvent, terminalInfo, onAttention, onPermissionWait, executionMode}) {
-    const mode = executionMode || 'protocol';
-    assertExecutionEnvironment({mode, backend: target.backend, hasTerminals: Boolean(this.adapter.terminals)});
+  async invoke({target, identity, tools, access, scope, toolPolicy, prompt, cwd, signal, binding, previousSession, parent, onStart, onEvent, executionMode = 'protocol'}) {
+    assert(executionMode === 'protocol', '仅支持原生协议调用');
+    const mode = 'protocol';
+    if (toolPolicy === 'none' && target.backend !== 'dsh') throw new Error('当前 CLI 后端不支持在原会话中禁用全部工具');
     if (target.backend === 'dsh') {
-      const result = await this.native.call({prompt, identity, target, tools, access, cwd, parent, previousSession,
+      const result = await this.native.call({prompt, identity, target, tools: toolPolicy === 'none' ? [] : tools, toolPolicy, access, cwd, parent, previousSession,
         binding, signal, onStart, onEvent});
       // 原生会话由 DSH 自身持久化，不进入 CLI 的 binding/continuity 恢复路径。
       return {...result, executionMode: mode, toolCalls: result.toolCalls ?? [], usage: result.usage ?? undefined};
@@ -127,8 +109,7 @@ export class BackendHub {
     const result = await this.adapter.execute({provider: target.backend, parent, cwd, prompt, signal,
       label: `${identity.name} · ${target.display}`, modelOptions: {model: target.model, reasoningEffort: target.reasoningEffort},
       access, scope: access === 'write' ? scope : undefined, verification: target.backend === 'claude-code' ? identity.tools.claude.verification : [],
-      continuity, executionMode: mode, terminalInfo, onAttention, onPermissionWait,
-      onTerminal: terminal => onEvent?.({type: 'terminal', terminal}),
+      continuity, executionMode: mode,
       onStarted: id => onStart?.({sessionId: String(id)})});
     const recorded = session ? {...session, executionMode: mode} : undefined;
     if (signal.aborted) return {...result, session: recorded, interrupted: true, toolCalls: [], binding, executionMode: mode};

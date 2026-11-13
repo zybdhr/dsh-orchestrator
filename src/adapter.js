@@ -3,7 +3,7 @@ import {discoverProviderModels, mergeDiscoveredModels} from './model-discovery.j
 import {parentPermissionContext} from './permission-context.js';
 /** 通过官方 activation 执行；持续会话复用原生协议/SDK及宿主子进程服务。 */
 export class DshAdapter {
-  constructor(ctx, {configureProvider = configuredProvider, discoverModels = discoverProviderModels, terminals} = {}) { this.ctx = ctx; this.configureProvider = configureProvider; this.discoverModels = discoverModels; this.terminals = terminals; }
+  constructor(ctx, {configureProvider = configuredProvider, discoverModels = discoverProviderModels} = {}) { this.ctx = ctx; this.configureProvider = configureProvider; this.discoverModels = discoverModels; }
   providers() { return this.ctx.subagents.list().filter(name => ['codex', 'claude-code'].includes(name)); }
   modelCatalog() {
     const providers = Object.fromEntries(['codex', 'claude-code'].map(name => [name, this.ctx.subagents.getProvider(name)?.config ?? {}]));
@@ -23,18 +23,10 @@ export class DshAdapter {
     }
     return catalog;
   }
-  async execute({provider, parent, cwd, prompt, signal, label, onStarted, modelOptions = {}, access = 'read', scope, verification = [], continuity, executionMode, terminalInfo, onTerminal, onAttention, onPermissionWait}) {
+  async execute({provider, parent, cwd, prompt, signal, label, onStarted, modelOptions = {}, access = 'read', scope, verification = [], continuity}) {
     if (!['codex', 'claude-code'].includes(provider)) throw new Error('此模式只允许通过 Codex 或 Claude Code 执行任务');
     const permissionContext = parentPermissionContext(parent, this.ctx);
-    if (executionMode === 'terminal') {
-      if (!this.terminals) throw new Error('当前宿主未装配可见子代理终端');
-      return this.terminals.execute({provider, parent, cwd, prompt, signal, label, modelOptions, access, scope, verification, continuity, permissionContext, terminalInfo, onTerminal, onAttention, onPermissionWait});
-    }
-    // 协议调用需要宿主提供子 Agent 的 activation 能力；未装配时退化为可见终端，不静默失败。
-    if (typeof this.ctx.subagents?.startActivation !== 'function') {
-      if (this.terminals) return this.terminals.execute({provider, parent, cwd, prompt, signal, label, modelOptions, access, scope, verification, continuity, permissionContext, terminalInfo, onTerminal, onAttention, onPermissionWait});
-      throw new Error('当前宿主既未提供子 Agent activation，也未装配可见终端，无法执行 Codex 或 Claude Code 任务');
-    }
+    if (typeof this.ctx.subagents?.startActivation !== 'function') throw new Error('当前宿主未提供子 Agent activation，原生协议不可用');
     const descriptor = this.ctx.subagents.getProvider(provider);
     if (!descriptor) throw new Error(`提供方未注册：${provider}`);
     if (descriptor.inheritsParentContext) throw new Error(`编排任务要求独立上下文，不能使用继承父历史的提供方：${provider}`);

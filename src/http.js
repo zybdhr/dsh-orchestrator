@@ -1,5 +1,4 @@
 import {conversationDesign} from './v2/conversation-design.js';
-import {controlWorkflowTerminal} from './v2/terminal-control.js';
 import {recheckRequirements} from './v2/requirements-review.js';
 import {reviseContract} from './v2/contract-revision.js';
 const PREFIX = '/dsh-orchestrator/api';
@@ -63,15 +62,6 @@ export function mountRoutes(ctx, engine, v2) {
         config: engine.config, providers: engine.providers(), modelCatalog: await (engine.ensureModelCatalog?.() ?? engine.modelCatalog()), root: engine.store.root,
         runs: engine.list().map(({tasks, events, ...run}) => ({...run, tasks: tasks.map(({prompt, ...task}) => task), events: events.slice(-30)})),
       });
-      if (req.method === 'GET' && path === `${PREFIX}/terminals`) {
-        const owner = url.searchParams.get('owner');
-        if (!owner || owner.length > 200) return send(res, 400, {error: '缺少有效会话标识'});
-        const terminals = (engine.adapter.terminals?.list(owner, url.searchParams.get('id')) ?? []).map(terminal => {
-          try {return {...terminal,runStatus: terminal.version===2 ? v2.findOwned(terminal.runId,owner).status : engine.snapshot(terminal.runId,owner).status};}
-          catch {return terminal;}
-        });
-        return send(res, 200, {terminals});
-      }
       // 除宿主认证外，浏览器写入再要求同源 Origin 与专有请求头，防止表单 CSRF。
       if (req.method !== 'POST') return send(res, 405, {error: '方法不支持'});
       if (req.headers['x-dsh-orchestrator'] !== '1') return send(res, 403, {error: '缺少同源请求标记'});
@@ -94,7 +84,6 @@ export function mountRoutes(ctx, engine, v2) {
         if (action === 'config') return send(res, 200, {config: v2.updateConfig(body)});
         if (action === 'probe') return send(res, 200, await v2.probe(body));
         // 运行入口只在会话输入区（session-entry 会直接调用 v2.start）；设置页不再提供启动入口。
-        if(action==='run/retry-bootstrap') return send(res,200,{run:await v2.retryTerminalBootstrap(body)});
         if(action==='run/recheck-requirements') return send(res,200,{run:recheckRequirements(v2,body)});
         if(action==='run/revise-contract') return send(res,200,{run:reviseContract(v2,body)});
         if (action === 'run/control') {
@@ -113,61 +102,6 @@ export function mountRoutes(ctx, engine, v2) {
         return send(res, 404, {error: '接口不存在'});
       }
       if (path === `${PREFIX}/models/refresh`) return send(res, 200, await engine.refreshModels());
-      if (path === `${PREFIX}/terminal/control`) {
-        const pool = engine.adapter.terminals;
-        if (!pool) throw new Error('可见子代理终端未启用');
-        const entry = pool.owned(body.id, body.owner);
-        if(entry.meta.version===2) return send(res,200,await controlWorkflowTerminal(v2,pool,entry,body));
-        const state = engine.snapshot(entry.meta.runId, body.owner);
-        if (state.owner !== body.owner) throw new Error('只能操作当前会话的终端');
-        if (body.action === 'reopen') {
-          const terminal = pool.snapshot?.(entry, false);
-          if (terminal?.canReopen !== true) throw new Error('终端已结束，当前没有可恢复的原生会话');
-          if (['completed', 'cancelled'].includes(state.status)) throw new Error('运行已结束，不能重新打开终端');
-          if (engine.active) throw new Error('仍有活动编排或其他调用，请先暂停并等待调用停止');
-          if (typeof pool.reopen !== 'function') throw new Error('当前终端后端不支持重新打开原生会话');
-          return send(res, 200, await pool.reopen(entry.id, body.owner));
-        }
-        if (body.action === 'takeover') {
-          try {return send(res, 200, await pool.takeover(body.id, body.owner));}
-          finally {if (engine.active?.state.id === state.id) engine.control(state.id, body.owner, 'pause');}
-        }
-        if (body.action === 'input') {await pool.input(body.id, body.owner, body.data, body.lease); return send(res, 200, {ok: true});}
-        if (body.action === 'release') {
-          if (body.resume === true && ['completed', 'cancelled'].includes(state.status)) throw new Error('运行已结束，请交还并保持暂停；不会重新执行已结束任务');
-          const snapshot = await pool.release(body.id, body.owner, body.lease);
-          const until = Date.now() + 5000;
-          while (engine.active?.state.id === state.id && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 25));
-          if (engine.active?.state.id === state.id) throw new Error('编排仍在停止，请稍后显式恢复');
-          const latest = engine.snapshot(state.id, body.owner), task = latest.tasks.find(task => task.id === entry.meta.taskId);
-          const slot = entry.meta.phase === '审核' ? 'review' : 'execution';
-          if (entry.sessionId && task?.state === 'interrupted' && latest.calls?.findLast(call => call.taskId === task.id)?.terminalId === entry.id) {
-            task.sessions ??= {};
-            if (!task.sessions[slot] || task.sessions[slot].binding === entry.binding) {
-              task.sessions[slot] = {...task.sessions[slot], id: entry.sessionId, provider: entry.provider, binding: entry.binding, profileKey: entry.profileKey, turns: entry.turns,
-                started: entry.started === true, resumable: Boolean(entry.started === true && entry.sessionId)};
-              engine.record(latest, 'terminal-returned', '人工终端已交还，原生会话历史保留', task.id);
-            }
-          }
-          if (body.resume === true) {
-            if (engine.active) throw new Error('编排仍在停止或另一项运行仍活动，请稍后显式恢复');
-            let earlyError;
-            engine.run(state.id, body.owner, entry.parent, {retryInterrupted: true}).catch(error => {
-              earlyError = error;
-              const latest = engine.snapshot(state.id, body.owner); engine.record(latest, 'terminal-resume-failed', error.message, entry.meta.taskId);
-            });
-            await new Promise(resolve => setImmediate(resolve));
-            if (earlyError) throw earlyError;
-          }
-          return send(res, 200, snapshot);
-        }
-        if (body.action === 'close') {
-          if (entry.job) throw new Error('请先接管暂停正在执行的终端');
-          if (entry.control === 'human' && entry.lease !== body.lease) throw new Error('请先接管此终端的控制权');
-          await pool.stop(entry); return send(res, 200, {ok: true});
-        }
-        throw new Error('无效终端操作');
-      }
       if (path === `${PREFIX}/control`) {
         const state = engine.snapshot(body.runId);
         return send(res, 200, engine.control(body.runId, state.owner, body.action));

@@ -120,6 +120,10 @@ test('RunEngine ignores late live callbacks after abort', async () => {
   const pending = new RunEngine(service(hub, snapshots)).execute(run, {signal: controller.signal});
   await started.promise;
   controller.abort(new Error('cancelled'));
+  const liveDuringCleanup = structuredClone(run.calls[0].live);
+  request.onEvent?.({type: 'native', event: {type: 'text', text: 'text during cleanup'}});
+  assert.deepEqual(run.calls[0].live, liveDuringCleanup);
+  gate.resolve();
   const verdict = await pending;
   assert.equal(verdict.status, 'interrupted');
   assert.equal(run.calls[0].status, 'interrupted');
@@ -131,7 +135,6 @@ test('RunEngine ignores late live callbacks after abort', async () => {
   assert.deepEqual(run.calls[0].live, liveAtAbort);
   assert.deepEqual(run.calls[0].toolCalls, []);
   assert.equal(snapshots.length, savedCount);
-  gate.resolve();
 });
 
 test('live state bounds text to 16k characters and tool history to 100 entries', () => {

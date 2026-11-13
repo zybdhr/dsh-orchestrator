@@ -145,7 +145,7 @@ export function validateWorkflow(input, identities, {draft = false} = {}) {
       return {...base, identities: normalized, autoSplit, coordinatorIdentityId: autoSplit ? raw.coordinatorIdentityId : '',
         summaryIdentityId: raw.summaryIdentityId || '', maxItems, maxConcurrency, modelOverride, requireConfirmation: raw.requireConfirmation === true,
         contract: normalizeContract(raw.contract, {draft}),
-        executionMode: ['protocol', 'terminal'].includes(raw.executionMode) ? raw.executionMode : '',
+        executionMode: 'protocol',
         requirements: {input: plainText(req.input ?? '', LIMITS.text, `${title} 输入要求`),
           output: plainText(req.output ?? '', LIMITS.text, `${title} 输出要求`),
           completion: plainText(req.completion ?? '', 4000, `${title} 完成条件`)}};
@@ -617,7 +617,6 @@ export function fullstackWorkflow(identities, {quality = true} = {}) {
     for (const id of ['backend', 'frontend']) nodes.find(node => node.id === id).contract = {kind: 'implementation', sourceId: 'design'};
     nodes.find(node => node.id === 'accept').contract = {kind: 'review', objective: '独立核验实际产物与真实浏览器行为',
       acceptance: ['逐项核验用户已确认的需求与实际浏览器行为'], reviewSources: ['backend', 'frontend'], browser: true};
-    nodes.find(node => node.id === 'accept').executionMode = 'protocol';
   }
   const paths = [['start','analyze'],['analyze','design'],['design','rework'],['rework','dispatch'],['dispatch','backend'],['dispatch','frontend'],
     ['backend','gather'],['frontend','gather'],['gather','accept'],['accept','rework'],['rework','end']];

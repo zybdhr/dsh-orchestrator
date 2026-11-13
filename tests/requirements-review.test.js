@@ -96,8 +96,7 @@ test('人工修订未完成环节保留原合同与调用，不自动恢复或�
   assert.equal(run.workflow.nodes[0].contract.browser,true,'模板快照不可被覆盖');
   assert.throws(()=>reviseContract(service,request),/状态已变化/);
   run.nodes.accept.state='completed';assert.throws(()=>reviseContract(service,{...request,revision:4}),/尚未完成/);
-  run.nodes.accept.state='pending';service.adapter={terminals:{entries:new Map([['t',{pty:{},meta:{runId:'r',nodeId:'accept'}}]])}};
-  assert.throws(()=>reviseContract(service,{...request,revision:4}),/先交还/);
+
 });
 
 test('修订循环中的失败环节重新汇合与复审，保留另一实现的完成状态',()=>{

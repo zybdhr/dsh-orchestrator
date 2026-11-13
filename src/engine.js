@@ -123,7 +123,7 @@ export class Store {
 export class Orchestrator {
   constructor({root, adapter, config = {}}) {
     const stored = existsSync(join(root, 'settings.json')) ? JSON.parse(readFileSync(join(root, 'settings.json'), 'utf8')) : {};
-    const merged = {executionMode: 'terminal', maxConcurrency: 2, maxExecutions: 40, taskTimeoutMs: 600000, models: {}, routes: {plan: 'codex', implement: 'claude-code', test: 'codex', research: 'codex', review: 'codex'}, ...config, ...stored};
+    const merged = {executionMode: 'protocol', maxConcurrency: 2, maxExecutions: 40, taskTimeoutMs: 600000, models: {}, routes: {plan: 'codex', implement: 'claude-code', test: 'codex', research: 'codex', review: 'codex'}, ...config, ...stored};
     // 旧版 settings.json 的 models 是单模型对象；启动时迁移为多模型别名数组，原文件在下次保存时再落盘。
     merged.models = normalizeModelsConfig(stored.models !== undefined ? stored.models : (config.models ?? {}));
     this.config = merged;
@@ -181,8 +181,8 @@ export class Orchestrator {
     throw new Error(`${context}目标不是已启用的后端或模型别名（未启用或不存在）：${value}`);
   }
   validateConfig(c) {
-    // 留空表示按后端默认（CLI 走原生协议）；与 v2 配置语义保持一致，避免初始化直接崩溃。
-    assert(['', 'terminal', 'protocol'].includes(c.executionMode ?? ''), '执行方式必须是 terminal、protocol 或留空按后端默认');
+    assert(['', 'terminal', 'protocol'].includes(c.executionMode ?? ''), '执行方式配置无效');
+    c.executionMode = 'protocol';
     assert(Number.isInteger(c.maxConcurrency) && c.maxConcurrency >= 1 && c.maxConcurrency <= 4, '并发必须为 1–4');
     assert(Number.isInteger(c.maxExecutions) && c.maxExecutions >= 2 && c.maxExecutions <= 100, '执行次数上限必须为 2–100');
     assert(Number.isInteger(c.taskTimeoutMs) && c.taskTimeoutMs >= 1000 && c.taskTimeoutMs <= 3600000, '单次超时必须为 1 秒–1 小时');
@@ -322,7 +322,7 @@ export class Orchestrator {
       this.record(s, 'started', '编排开始');
       while (true) {
         if (controller.signal.aborted && s.status === 'running') { s.status = 'paused'; this.record(s, 'paused', '调用方中断，运行已暂停'); }
-        if (s.status === 'running' && !this.active?.waitingApprovals) {
+        if (s.status === 'running') {
           const ready = s.tasks.filter(t => t.state === 'pending' && t.dependsOn.every(id => s.tasks.find(x => x.id === id).state === 'completed'));
           for (const t of ready) {
             if (inFlight.size >= s.maxConcurrency || controller.signal.aborted) break;
@@ -382,34 +382,11 @@ export class Orchestrator {
     (s.calls ??= []).push(call);
     s.executions++; this.record(s, 'dispatch', `${phase} → ${modelAlias || provider}（${provider}） · 模型 ${modelOptions.model || '原生默认'} · 推理 ${modelOptions.reasoningEffort || '原生默认'}`, task.id);
     const timeout = new AbortController();
-    let remaining = this.config.taskTimeoutMs, deadline = Date.now() + remaining, permissionCount = 0;
-    let timer = setTimeout(() => timeout.abort(new Error('单次任务执行超时')), remaining);
+    const timer = setTimeout(() => timeout.abort(new Error('单次任务执行超时')), this.config.taskTimeoutMs);
     const combined = AbortSignal.any([signal, timeout.signal]);
     const targetLabel = modelAlias || provider;
     try {
       const result = await this.adapter.execute({provider, parent, cwd: s.cwd, prompt, modelOptions, executionMode: this.config.executionMode,
-        terminalInfo: {owner: s.owner, runId: s.id, taskId: task.id, title: task.title, phase},
-        onTerminal: terminal => {call.terminalId = terminal.id; this.record(s, 'terminal-attached', `${phase}子代理终端已关联`, task.id);},
-        onAttention: error => {
-          s.status = 'paused'; this.record(s, 'approval-required', error.message, task.id);
-          if (this.active?.state === s) this.active.controller.abort(error);
-        },
-        onPermissionWait: waiting => {
-          if (waiting) {
-            if (permissionCount++ === 0) {clearTimeout(timer); remaining = Math.max(0, deadline - Date.now());}
-            if (this.active?.state === s) this.active.waitingApprovals = (this.active.waitingApprovals ?? 0) + 1;
-            call.waitingForApproval = true; this.record(s, 'approval-requested', `${phase}子代理等待你的授权选择`, task.id);
-          } else {
-            if (permissionCount === 0) return;
-            permissionCount--;
-            if (this.active?.state === s) this.active.waitingApprovals = Math.max(0, (this.active.waitingApprovals ?? 1) - 1);
-            if (permissionCount === 0) {
-              delete call.waitingForApproval;
-              if (!combined.aborted) {deadline = Date.now() + remaining; timer = setTimeout(() => timeout.abort(new Error('单次任务执行超时')), remaining);}
-            }
-            this.record(s, 'approval-resolved', `${phase}子代理授权等待已结束`, task.id);
-          }
-        },
         verification: task.verification ?? [], access: phase === '审核' || operation === 'compact' ? 'read' : task.access,
         continuity: {binding, previous: previous ? clone(previous) : undefined, operation,
           onSession: session => {task.sessions[slot] = clone(session); call.nativeSessionId = session.id; call.sessionResumed = session.id === previous?.id; this.record(s, 'session-checkpoint', `${phase}原生会话已保存`, task.id);},

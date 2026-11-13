@@ -50,3 +50,70 @@ test('记录清单绑定当前会话，不读取模型目录，保存草稿显�
   assert.equal((await request('workflow/save', {workflow: {name: '草稿'}, draft: true})).code, 200);
   assert.equal(draftMode, true);
 });
+
+test('已移除的终端与重试启动路由拒绝请求，运行读取和暂停取消路由保留', async () => {
+  let handler;
+  const backendCalls = [];
+  const snapshots = [];
+  const controls = [];
+  const forbidden = name => (...args) => {backendCalls.push({name, args}); return {ok: true};};
+  const connection = {requestRejection: req => req.headers.cookie === 'login' ? undefined : 401};
+  const engine = {
+    listTerminals: forbidden('engine.listTerminals'),
+    getTerminals: forbidden('engine.getTerminals'),
+    controlTerminal: forbidden('engine.controlTerminal'),
+    terminalControl: forbidden('engine.terminalControl'),
+    terminals: {list: forbidden('engine.terminals.list'), control: forbidden('engine.terminals.control'),
+      execute: forbidden('engine.terminals.execute')},
+    snapshot: forbidden('engine.snapshot'),
+    adapter: {terminals: {list: forbidden('engine.adapter.terminals.list'), owned: forbidden('engine.adapter.terminals.owned'),
+      snapshot: forbidden('engine.adapter.terminals.snapshot'), takeover: forbidden('engine.adapter.terminals.takeover'),
+      reopen: forbidden('engine.adapter.terminals.reopen'), input: forbidden('engine.adapter.terminals.input'),
+      release: forbidden('engine.adapter.terminals.release')}},
+  };
+  const v2 = {
+    snapshot(id, owner) {snapshots.push({id, owner}); return {id, owner, status: 'running'};},
+    control(id, owner, action) {controls.push({id, owner, action}); return {id, owner, status: action === 'pause' ? 'paused' : 'cancelled'};},
+    listTerminals: forbidden('v2.listTerminals'),
+    getTerminals: forbidden('v2.getTerminals'),
+    controlTerminal: forbidden('v2.controlTerminal'),
+    terminalControl: forbidden('v2.terminalControl'),
+    retryBootstrap: forbidden('v2.retryBootstrap'),
+    retryTerminalBootstrap: forbidden('v2.retryTerminalBootstrap'),
+  };
+  mountRoutes({get: name => name === 'connection' ? connection : {}, webServer: {register(spec) {handler = spec.handler;}}}, engine, v2);
+
+  async function request(method, path, body, cookie = 'login') {
+    const req = Readable.from(body === undefined ? [] : [JSON.stringify(body)]);
+    req.url = path; req.method = method;
+    req.headers = {cookie, host: 'localhost', 'content-type': 'application/json', 'x-dsh-orchestrator': '1'};
+    const result = {};
+    await handler(req, {writeHead(code) {result.code = code;}, end(data) {result.body = data ? JSON.parse(data) : undefined;}});
+    return result;
+  }
+
+  const removedRoutes = [
+    {method: 'GET', path: '/dsh-orchestrator/api/terminals?owner=owner-a'},
+    {method: 'POST', path: '/dsh-orchestrator/api/terminal/control', body: {id: 'terminal-a', owner: 'owner-a', action: 'takeover'}},
+    {method: 'POST', path: '/dsh-orchestrator/api/v2/run/retry-bootstrap', body: {id: 'run-a', owner: 'owner-a'}},
+  ];
+  for (const route of removedRoutes) {
+    assert.equal((await request(route.method, route.path, route.body, '')).code, 401, `${route.method} ${route.path} still requires login`);
+  }
+  for (const route of removedRoutes) {
+    const response = await request(route.method, route.path, route.body);
+    assert(![200, 201, 202, 204].includes(response.code), `${route.method} ${route.path} must not succeed`);
+  }
+  assert.deepEqual(backendCalls, [], 'removed routes must not call terminal or retry backends');
+
+  const run = await request('GET', '/dsh-orchestrator/api/v2/run?id=run-a&owner=owner-a');
+  assert.equal(run.code, 200);
+  assert.deepEqual(run.body, {id: 'run-a', owner: 'owner-a', status: 'running'});
+  assert.deepEqual(snapshots, [{id: 'run-a', owner: 'owner-a'}]);
+  for (const action of ['pause', 'cancel']) {
+    const controlled = await request('POST', '/dsh-orchestrator/api/v2/run/control', {id: 'run-a', owner: 'owner-a', action});
+    assert.equal(controlled.code, 200);
+    assert.equal(controlled.body.run.status, action === 'pause' ? 'paused' : 'cancelled');
+  }
+  assert.deepEqual(controls, [{id: 'run-a', owner: 'owner-a', action: 'pause'}, {id: 'run-a', owner: 'owner-a', action: 'cancel'}]);
+});

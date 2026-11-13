@@ -194,7 +194,6 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
     .dsho-confirmation-dialog header,.dsho-confirmation-dialog footer{border-color:var(--mac-line)!important;padding:14px 18px!important}
     .dsho-confirmation-backdrop{background:rgba(0,0,0,.28)!important;backdrop-filter:saturate(140%) blur(8px)}
     .dsho-records button,.dsho-records select{border-radius:6px!important}
-    .dsho-terminal-dialog{border-radius:12px!important;box-shadow:0 24px 80px rgba(0,0,0,.3)!important}
     .dsho-workflow-entry select{border-radius:6px!important;border-color:var(--mac-line-strong)!important}
     .dsho-v2toollist{border-color:var(--mac-line)!important;border-radius:8px!important}
     .dsho-v2tool,.dsho-v2check{border-radius:6px!important}
@@ -386,7 +385,7 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
       setBusy(true); setSaved('');
       try {
         const routes = Object.fromEntries(Object.entries(config.routes).map(([role, value]) => [role, routeModel(value)?.alias || value]));
-        await api('config', {executionMode: config.executionMode || 'terminal', maxConcurrency: config.maxConcurrency, maxExecutions: config.maxExecutions, taskTimeoutMs: config.taskTimeoutMs, routes, models: config.models}); setSaved('已保存，下次后端调用生效。'); onSaved(); }
+        await api('config', {maxConcurrency: config.maxConcurrency, maxExecutions: config.maxExecutions, taskTimeoutMs: config.taskTimeoutMs, routes, models: config.models}); setSaved('已保存，下次后端调用生效。'); onSaved(); }
       catch (e) { onError(e.message); } finally { setBusy(false); }
     }
     const updateEntry = (index, patch) => setConfig({...config, models: config.models.map((entry, i) => i === index ? {...entry, ...patch} : entry)});
@@ -671,7 +670,6 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
     const selectedEntry = graph?.entries.find(entry => entry.id === selectedId);
     const selected = selectedEntry?.lane;
     const selectedCall = selectedEntry?.call;
-    const enterTerminal = call => window.dispatchEvent(new CustomEvent('dsho-open-terminal', {detail: {owner: run.owner, id: call.terminalId}}));
     const selectedNodes = selectedCall ? selected?.nodes.filter(node => node.call?.id === selectedCall.id) : selected?.nodes;
     useEffect(() => {
       const element = viewport.current;
@@ -706,17 +704,12 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
               'aria-label': `${entry.kind === 'return' ? '回接' : entry.kind === 'work' ? '分派' : '等待'}：${entry.title}，${entry.status}`} : {}),
               className: `dsho-git-row${entry.id === selectedId ? ' is-selected' : ''}${abnormal && entry.kind === 'return' ? ' is-error' : ''}`,
               'data-task-id': entry.lane?.task.id, 'data-call-id': entry.call?.id, 'data-event-kind': entry.kind,
-              style: {left: 0, paddingLeft: graph.labelX + 8, paddingRight: entry.id === selectedId && entry.call ? 132 : 8, top: entry.y - 19, width: graph.width - 20, height: 38, '--branch-color': entry.color}},
+              style: {left: 0, paddingLeft: graph.labelX + 8, paddingRight: 8, top: entry.y - 19, width: graph.width - 20, height: 38, '--branch-color': entry.color}},
               h('span', {className: 'dsho-git-row-title'},
                 h('span', {className: `dsho-git-tag ${entry.kind}`}, entry.kind === 'work' ? '分出' : entry.kind === 'return' ? '回接' : entry.kind === 'pending' ? '等待' : entry.kind === 'root' ? '主干' : '当前'),
                 h('span', {className: 'dsho-git-title'}, entry.title),
                 entry.status && h('span', {className: 'dsho-git-status'}, entry.status)),
-              h('span', {className: 'dsho-git-row-meta'}, [entry.actor, entry.meta, entry.call && traceTime(entry.kind === 'return' ? entry.call.endedAt : entry.call.startedAt)].filter(Boolean).join(' · '))),
-              entry.id === selectedId && entry.call && h('button', {type: 'button', className: 'dsho-git-terminal',
-                style: {top: entry.y - 14, right: 28}, disabled: !entry.call.terminalId,
-                title: entry.call.terminalId ? '打开本次调用对应的子代理终端' : '此调用未关联终端，旧记录或原生协议调用没有可进入的终端',
-                'aria-label': `进入终端：${entry.title}，${entry.call.phase}，第 ${entry.call.attempt ?? '?'} 次`,
-                onClick: () => enterTerminal(entry.call)}, entry.call.terminalId ? '进入终端 ↗' : '未关联终端'));
+              h('span', {className: 'dsho-git-row-meta'}, [entry.actor, entry.meta, entry.call && traceTime(entry.kind === 'return' ? entry.call.endedAt : entry.call.startedAt)].filter(Boolean).join(' · '))));
           }))))),
       selected && h('aside', {className: 'dsho-branch-inspector', 'aria-label': `节点详情：${selected.task.title}`, style: {'--dsho-lane': selected.color}},
         h('div', {className: 'dsho-branch-inspector-head'}, h('div', null, h('span', {className: 'hint'}, selectedCall ? '调用分支' : '待执行任务'), h('h3', null, selected.task.title)),
@@ -725,149 +718,10 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
           h('span', null, `任务状态：${labels[selected.task.state] || '历史调用'}${selected.task.attempts ? ` · 第 ${selected.task.attempts}/${selected.task.maxAttempts ?? '?'} 次` : ''}`),
           selectedCall && h('span', null, `本次调用：${['starting', 'running'].includes(selectedCall.status) ? '等待返回' : returnLabels[selectedCall.status] || selectedCall.status} · 第 ${selectedCall.attempt ?? '?'} 次${selectedCall.reviewDisposition ? ' · ' + dispositionLabels[selectedCall.reviewDisposition] : ''}`),
           h('span', null, laneProviders(selected) || '尚未路由'),
-          selectedCall && h('button', {type: 'button', className: 'dsho-branch-enter-terminal', disabled: !selectedCall.terminalId, onClick: () => enterTerminal(selectedCall), title: selectedCall.terminalId ? '打开本次调用对应的终端' : '旧记录或原生协议调用没有关联终端'}, selectedCall.terminalId ? '进入终端' : '未关联终端'),
           selected.deps.length > 0 && h('span', null, `依赖：${selected.deps.join('、')}`),
           selected.downstream.length > 0 && h('span', null, `下游：${selected.downstream.join('、')}`)),
         h('div', {className: 'dsho-branch-evidence'}, h('div', {className: 'dsho-branch-section-title'}, selectedCall ? `${providerLabel(selectedCall.provider)} · ${selectedCall.phase} · 第 ${selectedCall.attempt ?? '?'} 次` : '任务状态'),
           h('div', {className: 'dsho-lane-timeline'}, ...(selectedNodes ?? []).map(node => h(TraceNode, {key: node.key, node}))))));
-  }
-  const terminalCss = `
-    .dsho-terminal-dialog{position:fixed;inset:0;margin:auto;width:min(1120px,94vw);max-height:88dvh;padding:0;border:1px solid var(--dsho-line,#8885);border-radius:14px;background:var(--dsho-surface,#fff);color:inherit;box-shadow:0 24px 80px #0005;overflow:hidden}
-    .dsho-terminal-dialog[open]{display:flex;flex-direction:column}
-    .dsho-terminal-dialog::backdrop{background:#10182880}
-    .dsho-terminal-dialog-head{display:flex;align-items:center;gap:14px;flex:none;padding:14px 20px;border-bottom:1px solid var(--dsho-line,#8885)}
-    .dsho-terminal-dialog-head strong{font-size:14px}
-    .dsho-terminal-dialog-head .hint{flex:1;font-size:12px;opacity:.6}
-    .dsho-terminal-dialog-head button{margin-left:auto;border:0;background:transparent;color:inherit;font-size:22px;line-height:1;cursor:pointer;padding:2px 8px;border-radius:6px}
-    .dsho-terminal-dialog-head button:hover{background:var(--dsho-soft,#f2f4f8)}
-    .dsho-terminal-panel{padding:16px 20px;overflow:auto;overscroll-behavior:contain;min-height:0;display:flex;flex-direction:column;gap:12px}
-    .dsho-terminal-panel .hint{font-size:12px;opacity:.65}
-    .dsho-terminal-toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-    .dsho-terminal-toolbar select{min-width:0;flex:1;padding:8px 10px;border:1px solid var(--dsho-line,#8885);border-radius:8px;background:var(--dsho-surface,#fff);color:inherit;font:inherit;font-size:12px}
-    .dsho-terminal-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-    .dsho-terminal-actions button{font:inherit;font-size:12px;border:1px solid var(--dsho-line,#8885);border-radius:7px;background:var(--dsho-surface,#fff);color:inherit;padding:6px 12px;cursor:pointer}
-    .dsho-terminal-actions button:hover:not(:disabled){border-color:var(--dsho-accent,#52699d)}
-    .dsho-terminal-actions button:disabled{opacity:.45;cursor:default}
-    .dsho-terminal-actions button.primary{background:var(--dsho-accent,#52699d);border-color:var(--dsho-accent,#52699d);color:#fff}
-    .dsho-terminal-actions button.primary:hover:not(:disabled){filter:brightness(1.08)}
-    pre.dsho-terminal-screen{background:#161b22;color:#d6dee8;font:12px/1.5 ui-monospace,monospace;white-space:pre;overflow:auto;padding:14px;border-radius:8px;min-height:220px;max-height:52dvh;outline-offset:2px;margin:0;border:1px solid #0006}
-    .dsho-terminal-input{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-start}
-    .dsho-terminal-input textarea{box-sizing:border-box;flex:1 1 100%;min-height:68px;resize:vertical;border:1px solid var(--dsho-line,#8885);border-radius:8px;background:var(--dsho-surface,#fff);color:inherit;font:inherit;padding:8px 10px}
-    .dsho-terminal-input button{font:inherit;font-size:12px;border:1px solid var(--dsho-accent,#52699d);border-radius:7px;background:var(--dsho-accent,#52699d);color:#fff;padding:7px 14px;cursor:pointer}
-    .dsho-terminal-input button:disabled{opacity:.45;cursor:default}
-    .dsho-terminal-input p{flex:1 1 220px;margin:4px 0 0;font-size:11px;opacity:.6;line-height:1.7}
-    .dsho-terminal-error{color:#bf4f38;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
-    @media(max-width:600px){.dsho-terminal-dialog-head{padding:12px}.dsho-terminal-dialog-head .hint{display:none}.dsho-terminal-panel{padding:12px}}
-  `;
-  function AgentTerminals({owner, runs}) {
-    const [open, setOpen] = useState(false), [selectedId, setSelectedId] = useState('');
-    const [items, setItems] = useState([]), [error, setError] = useState(''), [busy, setBusy] = useState(false), [input, setInput] = useState('');
-    const dialogRef = React.useRef(null), screenRef = React.useRef(null), inputQueue = React.useRef(Promise.resolve()), controlRef = React.useRef({}), queuedInput = React.useRef(0);
-    const [control, setControl] = useState({id: '', lease: ''}); controlRef.current = control;
-    const selected = items.find(item => item.id === selectedId);
-    const terminalStatus = status => ({starting: '启动中', idle: '空闲', running: '执行中', waiting: '等待处理', closed: '已关闭', exited: '已退出', failed: '异常'}[status] ?? status);
-    const terminalClosed = ['closed', 'exited', 'failed'].includes(selected?.status);
-    const terminalCanReopen = terminalClosed && selected?.canReopen === true;
-    const runFinished = ['completed', 'cancelled'].includes(selected?.runStatus || runs?.find(run => run.id === selected?.runId)?.status);
-    useEffect(() => {
-      const show = event => {if (event.detail?.owner === owner && !event.detail.claimed && !dialogRef.current?.closest('[aria-hidden="true"]')) {
-        event.detail.claimed = true;
-        setSelectedId(event.detail.id); setOpen(true);
-        if (dialogRef.current?.open) screenRef.current?.focus({preventScroll: true});
-      }};
-      window.addEventListener('dsho-open-terminal', show); return () => window.removeEventListener('dsho-open-terminal', show);
-    }, [owner]);
-    useEffect(() => {
-      const dialog = dialogRef.current;
-      if (open && dialog && !dialog.open) dialog.showModal();
-      if (!open && dialog?.open) dialog.close();
-      return () => {if (dialog?.open) dialog.close();};
-    }, [open]);
-    useEffect(() => {
-      if (!open || !owner) return;
-      let stopped = false, timer; const controller = new AbortController();
-      const tick = async () => {
-        try {
-          const data = await api(`terminals?owner=${encodeURIComponent(owner)}&id=${encodeURIComponent(selectedId)}`, undefined, controller.signal);
-          if (!stopped) {setItems(data.terminals); setError(''); if (!selectedId && data.terminals.length) setSelectedId(data.terminals.at(-1).id);}
-        } catch (error) {if (!stopped) setError(error.message);}
-        if (!stopped) timer = setTimeout(tick, 800);
-      };
-      tick(); return () => {stopped = true; clearTimeout(timer); controller.abort();};
-    }, [open, owner, selectedId]);
-    useEffect(() => {if (screenRef.current) screenRef.current.scrollTop = screenRef.current.scrollHeight;}, [selected?.screen]);
-    useEffect(() => {
-      if (open && selectedId && selected?.screen !== undefined) screenRef.current?.focus({preventScroll: true});
-    }, [open, selectedId, selected?.screen !== undefined]);
-    const write = data => {
-      const held = controlRef.current;
-      if (!selected || held.id !== selected.id || !held.lease) return Promise.reject(new Error('请先接管输入控制权'));
-      if (queuedInput.current >= 256) return Promise.reject(new Error('输入排队已达上限，请等待终端响应'));
-      queuedInput.current++;
-      const next = inputQueue.current.then(() => {
-        if (controlRef.current !== held) throw new Error('输入控制权已改变，未重放排队输入');
-        return api('terminal/control', {id: held.id, owner, action: 'input', data, lease: held.lease});
-      });
-      inputQueue.current = next;
-      return next.finally(() => {queuedInput.current--;});
-    };
-    const act = async (action, extra = {}) => {
-      if (!selected) return;
-      setBusy(true); setError('');
-      try {
-        const result = action === 'input' ? await write(extra.data) : await api('terminal/control', {id: selected.id, owner, action, lease: control.lease, ...extra});
-        if (['takeover', 'reopen'].includes(action)) {const held = {id: result.id, lease: result.lease}; controlRef.current = held; setControl(held); inputQueue.current = Promise.resolve();}
-        if (action === 'release') {const held = {id: '', lease: ''}; controlRef.current = held; setControl(held);}
-        if (result.id) setItems(items.map(item => item.id === result.id ? result : item));
-      } catch (error) {setError(error.message);} finally {setBusy(false);}
-    };
-    const sendText = async () => {
-      if (!input || selected?.control !== 'human') return;
-      setBusy(true); setError('');
-      try {
-        const data = input.replaceAll('\x1b', '').replaceAll('\0', '');
-        await write(`\x1b[200~${data}\x1b[201~`); await new Promise(resolve => setTimeout(resolve, 400)); await write('\r'); setInput('');
-      } catch (error) {setError(error.message);} finally {setBusy(false);}
-    };
-    const key = event => {
-      if (selected?.control !== 'human' || busy) return;
-      const keys = {Enter: '\r', Escape: '\x1b', ArrowUp: '\x1b[A', ArrowDown: '\x1b[B', ArrowRight: '\x1b[C', ArrowLeft: '\x1b[D', Backspace: '\x7f', Tab: '\t'};
-      let data = keys[event.key];
-      if (event.ctrlKey && event.key.length === 1) data = String.fromCharCode(event.key.toUpperCase().charCodeAt(0) & 31);
-      else if (!event.ctrlKey && !event.metaKey && event.key.length === 1) data = event.key;
-      if (data) {event.preventDefault(); write(data).catch(error => setError(error.message));}
-    };
-    return h(React.Fragment, null, h('style', null, terminalCss + macosCss),
-      h('dialog', {ref: dialogRef, className: 'dsho-terminal-dialog', 'aria-label': '子代理终端',
-        onCancel: event => {event.preventDefault(); setOpen(false);}, onClose: () => setOpen(false)},
-      h('div', {className: 'dsho-terminal-dialog-head'}, h('strong', null, '子代理终端'),
-        h('span', {className: 'hint'}, '关闭窗口不会停止 CLI 或交还控制权'),
-        h('button', {type: 'button', 'aria-label': '关闭终端弹窗', onClick: () => setOpen(false)}, '×')),
-      open && h('div', {className: 'dsho-terminal-panel'},
-        error && h('p', {className: 'dsho-terminal-error', role: 'alert'}, error),
-        !items.length ? h('p', {className: 'hint'}, '尚无子代理终端。使用可见 CLI 终端方式运行任务后，会在这里显示。') : h('div', null,
-          h('div', {className: 'dsho-terminal-toolbar'},
-            h('select', {'aria-label': '选择子代理终端', value: selectedId, onChange: event => setSelectedId(event.target.value)},
-              ...items.map(item => h('option', {key: item.id, value: item.id}, `${providerLabel(item.provider)} · ${item.phase} · ${item.title} · ${terminalStatus(item.status)}`))),
-            selected && h('span', {className: 'hint'}, terminalClosed ? '终端已结束' : selected.control === 'human' ? '人工控制中' : '编排控制中')),
-          selected && h('div', null,
-            selected.error && h('p', {className: 'dsho-terminal-error'}, selected.error),
-            terminalClosed && h('p', {className: terminalCanReopen ? 'hint' : 'dsho-terminal-error'}, terminalCanReopen
-              ? '原终端已结束，但原生会话仍可恢复；重新打开后可手动处理授权。'
-              : '终端已结束，当前没有可恢复的原生会话，不能继续输入或恢复。'),
-            h('div', {className: 'dsho-terminal-actions'},
-              selected.control !== 'human' || control.id !== selected.id ? h('button', {type: 'button', className: 'primary', disabled: busy || terminalClosed && !terminalCanReopen, onClick: () => act(terminalCanReopen ? 'reopen' : 'takeover')}, terminalCanReopen ? '重新打开并接管' : selected.control === 'human' ? '重新接管输入' : '接管并暂停编排') :
-              h(React.Fragment, null,
-                h('button', {type: 'button', disabled: busy, onClick: () => act('release')}, '交还，保持暂停'),
-                h('button', {type: 'button', disabled: busy || runFinished, onClick: () => act('release', {resume: true})}, '交还并继续编排')),
-              h('button', {type: 'button', disabled: busy || selected.control !== 'human' || control.id !== selected.id, onClick: () => act('input', {data: '\x03'})}, 'Ctrl+C'),
-              h('button', {type: 'button', disabled: busy || selected.control !== 'human' || control.id !== selected.id, onClick: () => act('input', {data: '\r'})}, 'Enter'),
-              h('button', {type: 'button', disabled: busy || terminalClosed || selected.status === 'running', onClick: () => act('close')}, '关闭空闲终端')),
-            h('pre', {ref: screenRef, className: 'dsho-terminal-screen', tabIndex: 0, role: 'log', 'aria-label': '子代理终端屏幕', onKeyDown: key}, selected.screen || '正在读取终端屏幕…'),
-            selected.control === 'human' && control.id === selected.id && h('div', {className: 'dsho-terminal-input'},
-              h('textarea', {'aria-label': '发送到子代理 CLI', value: input, placeholder: '输入 CLI 消息；也可点击屏幕直接输入按键', onChange: event => setInput(event.target.value)}),
-              h('button', {type: 'button', disabled: busy || !input, onClick: sendText}, '发送并回车'),
-              h('p', {className: 'hint'}, '交还会停止当前 CLI 操作并保留原生历史；继续编排后恢复中断阶段。')))))));
   }
   const v2NodeLabels = {start: '开始', stage: '工作环节', condition: '条件判断', join: '并行汇合', loop: '返工循环', end: '结束'};
   const v2RunLabels = {pending: '待执行', running: '运行中', paused: '已暂停', completed: '已完成', blocked: '阻塞', failed: '失败', cancelled: '已取消'};
@@ -2008,13 +1862,9 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
         h('span', {className: `dsho-v2state dsho-status-${run.status}`}, v2RunLabels[run.status] ?? run.status),
         run.status === 'running' && h('button', {type: 'button', disabled: busy, onClick: () => act('control', {action: 'pause'})}, '暂停'),
         ['running', 'paused', 'blocked', 'failed'].includes(run.status) && h('button', {type: 'button', disabled: busy, onClick: () => act('control', {action: 'cancel'})}, '取消'),
-        run.canRetryBootstrap && h('button', {type:'button',disabled:busy,onClick:()=>{
-          if(window.confirm('上一轮在终端启动前失败，尚未执行 Agent。现在按原流程和任务目标重新尝试启动？原失败记录会保留。')) act('retry-bootstrap');
-        }},'重试启动'),
         run.requirementsRecheckNode && h('button',{type:'button',disabled:busy,onClick:()=>act('recheck-requirements',{nodeId:run.requirementsRecheckNode})},'重新检查分析报告'),
         run.status === 'paused' && !pendingConfirmation && h('button', {type: 'button', disabled: busy, onClick: resume}, '恢复'))),
       goalPanel,
-      h(AgentTerminals, {owner: run.owner, runs: [run]}),
       error && h('p', {role: 'alert', className: 'dsho-v2error'}, error),
       resumeNotice && h('p', {role: 'alert', className: 'dsho-v2error'}, resumeNotice),
       run.blockedReason && h('p', {className: 'dsho-v2notice'}, run.blockedReason),
@@ -2093,7 +1943,7 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
               h('select', {'aria-label': '选择 Agent 实例', value: item.id, disabled: items.length < 2, onChange: event => chooseItem(event.target.value)},
                 items.map((entry, index) => {
                   const who = identities.get(entry.identityId);
-                  const role = entry.role === 'summary' ? ' · 汇总' : entry.role === 'coordinator' ? ' · 拆分' : '';
+                  const role = entry.role === 'summary' ? ' · 汇总' : entry.role === 'coordinator' ? ' · 拆分' : entry.role === 'remediation' ? ' · 补正' : '';
                   return h('option', {key: entry.id, value: entry.id}, `${who?.name || entry.identityId || 'Agent'}${items.length > 1 ? ` #${index + 1}` : ''}${role}`);
                 }))),
             h('div', {className: 'dsho-agent-field dsho-agent-status'}, h('span', null, '状态'),
@@ -2121,13 +1971,19 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
               : h(React.Fragment, null,
             running && output && stageResult,
             (item?.error || call?.error || nr.error) && h('p', {className: 'dsho-v2error'}, item?.error || call?.error || nr.error),
+            // 结果补正：工作已完成但回复无法接收时，界面明确显示补正结果与原始输出保留情况。
+            item?.remediation && item.remediation.status === 'ok' && h('p', {className: 'dsho-v2notice'},
+              `结果格式补正成功（第 ${item.remediation.attempts} 次）；${item.quality?.ok === true ? '成果检查已通过' : item.quality?.ok === false ? '成果检查未通过' : '成果检查结果尚未记录'}。原始输出保留在补正记录与调用记录中。`),
+            item?.remediation && ['failed', 'skipped', 'interrupted'].includes(item.remediation.status) && h('p', {className: 'dsho-v2notice'},
+              `结果补正${item.remediation.status === 'skipped' ? '被跳过' : '未成功'}：${item.remediation.reason || '原因未记录'}。原始输出已保留，可在调用记录中查看。`),
+            item?.state === 'failed' && item?.failure && h('p', {className: 'dsho-v2notice'},
+              `失败分类：${item.failure.label || item.failure.kind}；${item.failure.autoRetried ? '已自动重试仍失败' : '未自动重试'}${item.failure.reason ? `。${item.failure.reason}` : ''}`),
             !historicalRound && ['paused', 'blocked'].includes(run.status) && node?.type === 'stage' && node.contract && !['completed', 'waiting', 'running'].includes(nr.state) &&
               h(ContractRevision, {key: `${node.id}:${run.contractRevisions?.length || 0}`, run, node, act, busy}),
             nr.quality && h('details', {className: 'dsho-stage-checks'}, h('summary', null, `阶段检查：${nr.quality.verdict === 'pass' ? '通过' : '需要修改'}`),
               h('ul', null, (nr.quality.findings || []).map(finding => h('li', {key: finding.id}, `${finding.id} · ${finding.severity} · ${finding.problem}；修复要求：${finding.requiredFix}`)))),
             nr.quality?.warnings?.length > 0 && h('details', {className: 'dsho-stage-checks'}, h('summary', null, `待验证事项（${nr.quality.warnings.length}）`),
               h('ul', null, nr.quality.warnings.map((warning, index) => h('li', {key: index}, warning)))),
-            call?.terminalId && h('button', {type: 'button', onClick: () => window.dispatchEvent(new CustomEvent('dsho-open-terminal', {detail: {owner: run.owner, id: call.terminalId}}))}, '进入终端'),
             h('details', {className: 'dsho-stage-checks'}, h('summary', null, '本阶段事件'),
               h('ul', {className: 'dsho-v2events'}, (run.events || []).filter(event => event.nodeId === node?.id).slice(-20).map((event, index) =>
                 h('li', {key: index}, `${traceTime(event.at)} ${event.message}`)))),
@@ -2399,7 +2255,7 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
           !native && catalog[backend]?.warning && h('p', {className: 'dsho-muted'}, catalog[backend].warning),
           h('details', null, h('summary', null, '工具与接口能力'),
             h('p', {className: 'dsho-muted'}, caps.toolsLabel || '暂无能力说明'),
-            h('p', {className: 'dsho-muted'}, `会话恢复：${caps.resume ? '支持' : '不支持'} · MCP：${caps.mcp ? '支持' : '不支持'} · 终端：${caps.terminal ? '支持' : '不支持'}`),
+            h('p', {className: 'dsho-muted'}, `会话恢复：${caps.resume ? '支持' : '不支持'} · MCP：${caps.mcp ? '支持' : '不支持'}`),
             !native && h('p', {className: 'dsho-muted'}, '接口注册、模型候选与实际登录状态分别记录；候选目录不代表每个模型均可调用。')));
       })),
       h('div', {className: 'dsho-v2card'}, h('h3', null, 'DSH 模型服务'),
@@ -2420,7 +2276,7 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
     if (!form) return h('div', {className: 'dsho-v2card'}, h('p', {className: 'dsho-muted'}, '正在读取配置…'));
     const save = async () => {
       setError('');
-      try {const config = Object.fromEntries(['maxConcurrency', 'identityConcurrency', 'maxExecutions', 'taskTimeoutMs', 'stallTimeoutMs', 'executionMode', 'sessionTools'].map(key => [key, form[key]]));
+      try {const config = Object.fromEntries(['maxConcurrency', 'identityConcurrency', 'maxExecutions', 'taskTimeoutMs', 'stallTimeoutMs', 'sessionTools'].map(key => [key, form[key]]));
         const value = await api('v2/config', config); setForm({...form, ...value.config}); refresh();} catch (e) {setError(e.message);}
     };
     const runProbe = async () => {
@@ -2434,14 +2290,12 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
           h('label', null, '全局并发', h('input', {type: 'number', min: 1, max: 8, value: form.maxConcurrency, onChange: e => setForm({...form, maxConcurrency: Number(e.target.value)})})),
           h('label', null, '身份并发', h('input', {type: 'number', min: 1, max: 4, value: form.identityConcurrency, onChange: e => setForm({...form, identityConcurrency: Number(e.target.value)})})),
           h('label', null, '调用上限', h('input', {type: 'number', min: 1, value: form.maxExecutions, onChange: e => setForm({...form, maxExecutions: Number(e.target.value)})})),
-          h('label', null, '单次超时(ms)', h('input', {type: 'number', min: 1000, value: form.taskTimeoutMs, onChange: e => setForm({...form, taskTimeoutMs: Number(e.target.value)})})),          h('label', null, '单次超时(ms)', h('input', {type: 'number', min: 1000, value: form.taskTimeoutMs, onChange: e => setForm({...form, taskTimeoutMs: Number(e.target.value)})})),
+          h('label', null, '单次超时(ms)', h('input', {type: 'number', min: 1000, value: form.taskTimeoutMs, onChange: e => setForm({...form, taskTimeoutMs: Number(e.target.value)})})),
           h('label', null, '卡死判定(ms)', h('input', {type: 'number', min: 0, value: form.stallTimeoutMs ?? 300000, onChange: e => setForm({...form, stallTimeoutMs: Number(e.target.value)})})),
-          h('label', null, 'CLI 执行方式', h('select', {value: form.executionMode ?? '', onChange: e => setForm({...form, executionMode: e.target.value})},
-            h('option', {value: ''}, '自动（默认原生协议）'), h('option', {value: 'protocol'}, '协议模式'), h('option', {value: 'terminal'}, '可见终端'))),
           h('label', null, '编排会话工具',
             h('select', {'aria-label': '编排会话工具', value: form.sessionTools ?? 'monitor', onChange: e => setForm({...form, sessionTools: e.target.value})},
               h('option', {value: 'monitor'}, '只读监控（推荐）'), h('option', {value: 'write'}, '可写文件'), h('option', {value: 'full'}, '可写并可执行命令'))),
-        h('p', {className: 'dsho-muted'}, '协议模式通过原生 activation/SDK 调用并保留结构化结果与工具证据；可见终端依赖 PTY 与 CLI 回调，需要工具证据的验收会拒绝启动。留空按后端选择原生调用方式，DSH 原生 Agent 始终走原生协议。卡死判定：调用持续该时长没有任何进展就中断并自动重试一次，0 表示关闭')),
+        h('p', {className: 'dsho-muted'}, '各后端通过原生协议调用，实时展示文本、工具活动与执行状态。调用持续指定时长没有进展时中断，完成清理后限次重试；0 表示关闭无响应检测。')),
         h('p', {className: 'dsho-muted'}, '编排会话工具决定会话里那个中转 Agent 自己能调用什么：只读监控沿用 read/read_image/glob/grep/web 与协调工具；可写档放行 write/edit；命令档再放行 bash。守卫、提示词与工具清单按同一档位同步，保存后新建会话生效（已在跑或已存在的会话沿用创建时的档位）。网页业务交互与正式验收始终要求委派。'),
         h('div', {className: 'dsho-v2bar'}, h('button', {type: 'button', onClick: save}, '保存配置'))),
       h('div', {className: 'dsho-v2card'}, h('h3', null, 'DSH 原生执行核验'),

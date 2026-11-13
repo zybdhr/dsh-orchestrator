@@ -73,7 +73,7 @@ export class SessionWorkflowEntry {
       }
       return;
     }
-    // 更新前已经有任务的会话继续用于查询、接管和恢复，不把后续消息当新任务。
+    // 更新前已经有任务的会话继续用于查询和恢复，不把后续消息当新任务。
     if (!entry && this.hasExistingRun(owner)) return;
     assert(entry, '请先在输入框旁选择一个已有工作流，再发送任务目标');
     assert(!this.pending.has(owner), '本会话的流程正在启动');
@@ -93,7 +93,7 @@ export class SessionWorkflowEntry {
   guidance(agent) {
     const entry = this.entry(String(agent.id)), run = this.runFor(entry);
     return run ? `本会话已由第一条消息自动启动预设工作流，运行 ID：${run.id}。只监控这一运行，使用 orchestrator_flow_status 查询。禁止重新创建任务图、重复启动或绕过既定流程。运行等待用户确认时展示实际成果，并引导用户在会话下方确认。用户后续消息会作为指示进入工作流通道；若只有一个 Agent 正在等待用户答复，该消息作为答复。消息在调用轮次交接时送达，排队不代表 Agent 已收到；如有多个待答问题，请引导用户在运行详情中选择对应问题。` :
-      !entry && this.hasExistingRun(String(agent.id)) ? '本会话已有历史编排运行。后续消息用于查询、人工接管或显式恢复原有任务，不自动启动新流程；新任务请新建会话并选择工作流。' :
+      !entry && this.hasExistingRun(String(agent.id)) ? '本会话已有历史编排运行。后续消息用于查询或显式恢复原有任务，不自动启动新流程；新任务请新建会话并选择工作流。' :
       '当前模式使用用户在会话输入区选择的已有工作流。没有选中流程时，请引导用户先选择，不要自行建立任务图或另选流程。';
   }
 }

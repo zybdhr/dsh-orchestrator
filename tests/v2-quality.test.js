@@ -89,7 +89,12 @@ async function execute(t,{review=true,self=false,mutateReview=false,qualityRespo
 }
 test('执行器真正阻止口头通过，强合同的未完成成果不解锁下游',async t=>{
   const {run,result,calls}=await execute(t,{qualityResponse:false});
-  assert.equal(result.status,'blocked');assert.deepEqual(calls,['impl']);assert.equal(run.nodes.impl.state,'blocked');
+  assert.equal(result.status,'blocked');
+  // 验收清单为空属于必填字段缺失：先在原会话限次补正（首次 + 2 次补正），仍缺失则由门禁阻塞，不伪造通过。
+  assert.deepEqual(calls,['impl','impl','impl']);
+  assert.equal(run.nodes.impl.state,'blocked');
+  assert.equal(run.nodes.impl.items[0].remediation.status,'failed');
+  assert.equal(run.nodes.review.state,'skipped','补正失败不解锁下游复审');
 });
 test('实现必须经独立身份复审，且完整需求覆盖后才能交付',async t=>{
   const good=await execute(t,{goalItems:['R1']});assert.equal(good.result.status,'completed');assert(good.run.delivery.ok);

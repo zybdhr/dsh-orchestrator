@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {NativeAgentDriver, probeNative} from '../src/v2/native.js';
+import {BackendHub} from '../src/v2/backends.js';
 
 function fixture(text = '最终结果') {
   const log = [];
@@ -110,6 +111,84 @@ test('CLI 工作流保留已完成工具的脱敏证据，不从最终答案伪�
   }}});
   const result=await hub.invoke({target:{backend:'codex'},identity:{name:'验收',tools:{claude:{verification:[]}}},tools:[],access:'read',prompt:'verify',cwd:'/',signal:new AbortController().signal,binding:'binding'});
   assert.deepEqual(result.toolCalls,[trace]);
+});
+
+test('toolPolicy none 对 DSH 清空工具并保留原 binding 与恢复会话', async () => {
+  const previousSession = {id: 'sess-existing', binding: 'binding-existing', executionMode: 'protocol'};
+  let nativeRequest;
+  const hub = new BackendHub({ctx: {}, adapter: {providers: () => []}, native: {async call(request) {
+    nativeRequest = request;
+    return {text: '完成', sessionId: previousSession.id, binding: request.binding};
+  }}});
+  const result = await hub.invoke({target: {backend: 'dsh', provider: 'provider-a', model: 'model-a'},
+    identity: {id: 'identity-a', name: 'Agent', tools: {claude: {verification: []}}},
+    tools: ['read', 'write', 'bash'], access: 'write', toolPolicy: 'none', prompt: '继续整理结果', cwd: '/tmp/project',
+    signal: new AbortController().signal, binding: 'binding-existing', previousSession, executionMode: 'protocol'});
+
+  assert.deepEqual(nativeRequest.tools, [], 'DSH 收到空工具列表');
+  assert.equal(nativeRequest.toolPolicy, 'none');
+  assert.equal(nativeRequest.binding, 'binding-existing');
+  assert.strictEqual(nativeRequest.previousSession, previousSession, '沿用原 binding 对应的会话');
+  assert.equal(result.binding, 'binding-existing');
+  assert.equal(result.sessionId, 'sess-existing');
+});
+
+test('CLI 后端收到 toolPolicy none 时在调用 adapter 前拒绝', async () => {
+  let adapterCalls = 0;
+  const hub = new BackendHub({ctx: {}, native: {}, adapter: {providers: () => ['codex', 'claude-code'],
+    async execute() {adapterCalls += 1; return {text: '不应执行'};}}});
+  for (const backend of ['codex', 'claude-code']) {
+    await assert.rejects(hub.invoke({target: {backend, provider: backend, model: 'model-a', display: backend},
+      identity: {id: 'identity-a', name: 'Agent', tools: {claude: {verification: []}}}, tools: [], access: 'read',
+      toolPolicy: 'none', prompt: '整理已有结果', cwd: '/tmp/project', signal: new AbortController().signal,
+      binding: 'binding-a'}), /不支持在原会话中禁用全部工具/, `${backend} 应在 adapter 前拒绝`);
+  }
+  assert.equal(adapterCalls, 0, 'CLI adapter 未被调用');
+});
+
+test('原生 Agent 恢复会话时在发送前强制 setup，并由 toolPolicy none 拒绝全部工具', async () => {
+  const {ctx, log, agent} = fixture('已整理的结果');
+  const restrictions = [], guards = [];
+  const setupContext = {systemPrompt: {section() {}}, tools: {
+    schemas: () => [{name: 'read'}, {name: 'write'}, {name: 'bash'}],
+    restrict(value) {restrictions.push(value);}, guard(fn) {guards.push(fn);},
+  }};
+  const handle = {agent, async dispose() {log.push({kind: 'dispose'});}};
+  ctx.agents.resume = async options => {
+    log.push({kind: 'resume', options});
+    assert.equal(typeof options.setup, 'function', '恢复调用必须传入 setup');
+    await options.setup(setupContext, agent);
+    log.push({kind: 'setup-complete'});
+    return handle;
+  };
+  const previousSession = {id: 'sess-old'};
+  const result = await new NativeAgentDriver(ctx).call({prompt: '继续整理', identity: {}, target: {provider: 'provider-a', model: 'model-a'},
+    tools: ['read', 'write', 'bash'], toolPolicy: 'none', cwd: '/tmp/project', previousSession, binding: 'binding-a'});
+
+  assert.equal(log.find(entry => entry.kind === 'resume').options.resumeSessionId, previousSession.id);
+  assert.deepEqual(restrictions, [{deny: ['read', 'write', 'bash']}], 'resume 的 setup 必须限制全部已有工具');
+  for (const name of ['read', 'write', 'bash']) assert.match(guards[0]({name}), /只读工作项不能使用该写文件工具|不在当前身份授权范围内/);
+  assert(log.findIndex(entry => entry.kind === 'setup-complete') < log.findIndex(entry => entry.kind === 'send'),
+    '恢复会话的工具范围在发送任务前生效');
+  assert.equal(result.binding, 'binding-a');
+});
+
+test('原生 Agent 释放失败抛 cleanup 错误，whenIdle 失败仍只释放一次', async () => {
+  const cleanupFailure = fixture();
+  cleanupFailure.ctx.agents.create = async () => ({agent: cleanupFailure.agent, async dispose() {
+    cleanupFailure.log.push({kind: 'dispose'});
+    throw new Error('dispose failed');
+  }});
+  await assert.rejects(new NativeAgentDriver(cleanupFailure.ctx).call({prompt: '执行', identity: {}, target: {}, tools: [], cwd: '/tmp/project'}),
+    error => error?.code === 'ORCHESTRATOR_CLEANUP_FAILED' && /资源未能释放/.test(error.message));
+  assert.equal(cleanupFailure.log.filter(entry => entry.kind === 'dispose').length, 1);
+
+  const idleFailure = fixture();
+  idleFailure.agent.whenIdle = async () => {idleFailure.log.push({kind: 'idle-failure'}); throw new Error('idle failed');};
+  await assert.rejects(new NativeAgentDriver(idleFailure.ctx).call({prompt: '执行', identity: {}, target: {}, tools: [], cwd: '/tmp/project'}),
+    /idle failed/);
+  assert.equal(idleFailure.log.filter(entry => entry.kind === 'dispose').length, 1,
+    'whenIdle 失败后仍执行且只执行一次 dispose');
 });
 
 test('原生 Agent 只发布当前 Agent 与会话的流事件，工具结果脱敏且释放后停止发布', async () => {

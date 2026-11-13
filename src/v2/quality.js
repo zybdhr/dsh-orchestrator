@@ -84,6 +84,59 @@ export function resolveContract(node, run) {
   return {...merged, sourceId: base.sourceId};
 }
 const evidence = value => typeof value === 'string' && value.trim().length > 0 && value.length <= 16000;
+
+/**
+ * 格式级缺失清单：工作已完成、但回复缺少输出契约要求的必填字段。
+ * 只包含"整理已有结果就能修复"的问题，供结果补正触发；
+ * 业务结论（验收 failed、命令失败、verdict=needs_revision 等）不是格式问题，不在这里出现。
+ * @param contract 工作合同（可为空；无合同时只检查 JSON 有效性与 evidence）。
+ * @param parsed parseStructured 的结果。
+ * @returns 字符串数组；为空表示没有格式级缺失。
+ */
+export function formatIssues(contract, parsed) {
+  if (!parsed?.structured) return ['最终结果不是有效的 JSON 对象'];
+  // 无合同环节只要求可解析的 JSON；字段要求由合同声明，不在这里凭空加码。
+  if (!contract) return [];
+  const data = parsed.data ?? {};
+  const issues = [];
+  if (!evidence(parsed.evidence)) issues.push('缺少 evidence 证据字段');
+  if (!Array.isArray(data.acceptanceResults)) issues.push('缺少 data.acceptanceResults 验收结果列表');
+  else for (const criterion of contract.acceptance) {
+    const row = data.acceptanceResults.find(entry => entry?.criterion === criterion);
+    if (!row) issues.push(`data.acceptanceResults 缺少验收条目：${criterion}`);
+    else if (!['passed', 'failed'].includes(row.status)) issues.push(`验收条目状态无效（须为 passed/failed）：${criterion}`);
+    else if (!evidence(row.evidence)) issues.push(`验收条目缺少证据：${criterion}`);
+  }
+  if (contract.verify.length) {
+    if (!Array.isArray(data.commandsRun)) issues.push('缺少 data.commandsRun 验证命令记录');
+    else for (const command of contract.verify) {
+      const row = data.commandsRun.find(entry => entry?.command === command);
+      if (!row) issues.push(`data.commandsRun 缺少验证命令：${command}`);
+      else if (!['passed', 'failed'].includes(row.status)) issues.push(`验证命令状态无效（须为 passed/failed）：${command}`);
+      else if (!evidence(row.evidence)) issues.push(`验证命令缺少证据：${command}`);
+    }
+  }
+  if (['implementation', 'repair'].includes(contract.kind)) {
+    if (!Array.isArray(data.changedPaths)) issues.push('缺少 data.changedPaths 修改清单');
+    if (!Array.isArray(data.coverageOf)) issues.push('缺少 data.coverageOf 需求覆盖');
+  }
+  if (['requirements', 'review'].includes(contract.kind)) {
+    if (!['pass', 'needs_revision', 'reject'].includes(data.verdict)) issues.push('缺少有效的 data.verdict（pass/needs_revision/reject）');
+    if (data.findings !== undefined && !Array.isArray(data.findings)) issues.push('data.findings 必须是问题列表');
+    if (contract.kind === 'review' && ['pass', 'needs_revision', 'reject'].includes(data.verdict)
+      && data.approved !== (data.verdict === 'pass')) issues.push('data.approved 必须是与 verdict 一致的布尔值');
+  }
+  if (contract.kind === 'planning') {
+    if (!Array.isArray(data.goalItems)) issues.push('缺少 data.goalItems 需求条目');
+    if (!data.workContracts || typeof data.workContracts !== 'object' || Array.isArray(data.workContracts)) {
+      issues.push('缺少 data.workContracts 工作合同分配');
+    }
+    if (!Array.isArray(data.deliverables)) issues.push('缺少 data.deliverables PRD 交付文件列表');
+  }
+  if (contract.browser && !Array.isArray(data.browserChecks)) issues.push('缺少 data.browserChecks 浏览器验收记录');
+  return issues;
+}
+
 function covered(required, rows, key) {
   return Array.isArray(rows) && rows.length <= 160 && rows.every(row => row && typeof row[key] === 'string' && row.status === 'passed' && evidence(row.evidence))
     && required.every(value => rows.filter(row => row[key] === value && row.status === 'passed').length === 1);

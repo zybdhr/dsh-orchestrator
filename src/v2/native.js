@@ -157,7 +157,7 @@ export class NativeAgentDriver {
     try { await task; } catch { this.sampledAt.set(key, Date.now()); /* 采样失败时保留已有候选并等待重试窗口。 */ }
     finally { this.sampling.delete(key); }
   }
-  async call({prompt, identity, target, tools, access = 'read', cwd, parent, previousSession, binding, signal, onStart, onEvent}) {
+  async call({prompt, identity, target, tools, toolPolicy, access = 'read', cwd, parent, previousSession, binding, signal, onStart, onEvent}) {
     assert(this.available, '当前 DSH 未提供原生 Agent 工厂');
     assert(cwd && cwd.startsWith('/'), '原生 Agent 需要绝对项目路径');
     const agentOptions = {};
@@ -165,7 +165,7 @@ export class NativeAgentDriver {
     if (target.model) agentOptions.model = target.model;
     if (target.reasoningEffort) agentOptions.reasoningEffort = target.reasoningEffort;
     // 只读工作项强制剔除写文件工具；身份挂了 write/edit 也不能绕过。
-    const allowed = new Set(dshAllowedTools(tools, access));
+    const allowed = new Set(toolPolicy === 'none' ? [] : dshAllowedTools(tools, access));
     const presets = this.presets();
     // 身份未指定预设时沿用父会话当前预设，避免主会话有 read/write 而子 Agent 只有宿主默认预设的工具。
     const presetId = await this.presetFor(identity?.preset, parent);
@@ -217,7 +217,7 @@ export class NativeAgentDriver {
           : `工具 ${name} 不在当前身份授权范围内`);
     };
     const agents = service(this.ctx, 'agents');
-    const base = {parentAgent: parent, agentOptions, setup};
+    const base = {parentAgent: parent, agentOptions, setup, ...(signal ? {signal} : {})};
     let handle;
     if (previousSession?.id) {
       handle = await agents.resume({...base, resumeSessionId: previousSession.id});
@@ -238,21 +238,24 @@ export class NativeAgentDriver {
     };
     if (signal?.aborted) cancel();
     else signal?.addEventListener('abort', cancel, {once: true});
+    let result;
     try {
-      assert(!signal?.aborted, '运行已取消');
-      // 身份提示词已挂在 system prompt 段上，用户消息只发流程内容。
-      const flowPrompt = identity?.prompt ? stripIdentitySection(prompt) : prompt;
-      agent.send({id: randomUUID(), role: 'user', content: [{type: 'text', text: flowPrompt}], source: {kind: 'user'}}, 'next-turn', true);
-      await agent.whenIdle();
-    } catch (error) {
-      if (!interrupted) throw error;
+      try {
+        assert(!signal?.aborted, '运行已取消');
+        // 身份提示词已挂在 system prompt 段上，用户消息只发流程内容。
+        const flowPrompt = identity?.prompt ? stripIdentitySection(prompt) : prompt;
+        agent.send({id: randomUUID(), role: 'user', content: [{type: 'text', text: flowPrompt}], source: {kind: 'user'}}, 'next-turn', true);
+        await agent.whenIdle();
+      } catch (error) {
+        if (!interrupted) throw error;
+      }
+      result = readAssistant(agent.session.snapshotEvents(startSeq));
     } finally {
       observing = false;
       signal?.removeEventListener('abort', cancel);
+      try {await handle.dispose();}
+      catch (cause) {throw Object.assign(new Error('原生 Agent 资源未能释放，已停止继续调度', {cause}), {code: 'ORCHESTRATOR_CLEANUP_FAILED'});}
     }
-    const events = agent.session.snapshotEvents(startSeq);
-    const result = readAssistant(events);
-    try {await handle.dispose();} catch { /* 已释放或忙碌时不影响运行记录。 */ }
     return {text: result.text, sessionId, binding, interrupted: interrupted || signal?.aborted === true,
       toolCalls: result.toolCalls, usage: result.usage, stopReason: result.stopReason};
   }

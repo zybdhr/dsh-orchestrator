@@ -8,7 +8,6 @@ export function reviseContract(service,{id,owner,nodeId,revision,reason,acceptan
   assert(['paused','blocked'].includes(run.status)&&run.revision===revision,'运行状态已变化，请刷新后重新修订');
   assert(node?.type==='stage'&&node.contract&&!['completed','waiting','running'].includes(nr?.state),'只能修订尚未完成且不在执行或确认中的环节');
   assert(!run.calls.some(call=>call.nodeId===nodeId&&['running','starting'].includes(call.status)),'请先停止该环节调用');
-  assert(![...(service.adapter?.terminals?.entries?.values()??[])].some(entry=>entry.pty&&entry.meta.runId===id&&entry.meta.nodeId===nodeId),'请先交还并关闭该环节终端，避免旧合同继续执行');
   assert(typeof reason==='string'&&reason.trim()&&reason.length<=4000,'请说明本次验收要求的调整原因');
   assert(typeof browser==='boolean','浏览器验收要求无效');
   const previous=resolveContract(node,run);
