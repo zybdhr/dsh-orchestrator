@@ -3,7 +3,7 @@ import {fileURLToPath} from 'node:url';
 import {join, resolve, dirname} from 'node:path';
 import {parseArgs} from 'node:util';
 
-export const PUBLIC_ROOT_FILES = ['README.md', 'CONTRIBUTING.md', 'SECURITY.md', 'package.json', 'package-lock.json', 'cordis.patch.yml', '.gitignore', '.gitattributes', '.editorconfig'];
+export const PUBLIC_ROOT_FILES = ['README.md', 'CONTRIBUTING.md', 'SECURITY.md', 'THIRD_PARTY_NOTICES.md', 'package.json', 'package-lock.json', 'cordis.patch.yml', 'service.patch.yml', '.gitignore', '.gitattributes', '.editorconfig'];
 export const PUBLIC_TOOLS = ['install.mjs', 'start-dsh.mjs', 'restart-dsh.mjs', 'shared-runtime.mjs', 'share-project.mjs', 'package.json'];
 export const PUBLIC_DOCS = ['SHARING.md', 'COMPATIBILITY.md'];
 

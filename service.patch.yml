@@ -1,0 +1,14 @@
+# dsh-local-orchestrator 在 profile 里的挂载行。
+#
+# DSH 按 Loader 行顺序挂载插件，而 profile 的用户层与命令行 overlay 都排在 bundle 层之后。
+# 本插件的 apply 会等待 `subagents` 与 `subprocess` 就绪，所以它必须排在提供这两个服务的行之后。
+#
+# 不要在这里重新插入 @deepseek-ai/dsh-subagent / dsh-subprocess-local：
+# - `subagents` 由 @deepseek-ai/dsh-base 里 id 为 `subagent` 的行提供；
+# - `subprocess` 同属 dsh-base。
+# 同包再插一份会报 `service "subagents" has been registered`。
+# 若某个精简 profile 不含 dsh-base，请在那个 profile 自己的 cordis.patch.yml 里补
+# `subagent` 与 `subprocess` 行，并放在本行之前。
+- insert:
+    - id: local-orchestrator
+      name: dsh-local-orchestrator

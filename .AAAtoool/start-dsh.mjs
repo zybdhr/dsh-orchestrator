@@ -23,7 +23,7 @@ await new Promise((resolve, reject) => {
   const probe = createServer(); probe.once('error', () => reject(new Error('目标端口已被占用，拒绝启动重复服务')));
   probe.listen(port, values.host, () => probe.close(resolve));
 });
-const batch = join(project, '.AAAdooc', `startup-${new Date().toISOString().replaceAll(':', '-')}`);
+const batch = join(project, 'work', 'logs', `startup-${new Date().toISOString().replaceAll(':', '-')}`);
 mkdirSync(batch, {recursive: true, mode: 0o700});
 const logPath = join(batch, 'server.log'), reportPath = join(batch, 'report.json');
 const fd = openSync(logPath, 'wx', 0o600);

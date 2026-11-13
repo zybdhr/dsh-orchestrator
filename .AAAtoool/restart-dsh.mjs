@@ -1,10 +1,10 @@
-import {readFileSync, readlinkSync, readdirSync, openSync, closeSync, writeFileSync, existsSync, accessSync, constants} from 'node:fs';
+import {readFileSync, readlinkSync, realpathSync, readdirSync, openSync, closeSync, writeFileSync, existsSync, accessSync, constants} from 'node:fs';
 import {join, isAbsolute, dirname, resolve} from 'node:path';
 import {spawn} from 'node:child_process';
 import {parseArgs} from 'node:util';
 import {homedir} from 'node:os';
 import {resolveProfile, localOrigin} from './shared-runtime.mjs';
-const {values, positionals} = parseArgs({allowPositionals: true, options: {home: {type: 'string'}, profile: {type: 'string'}, port: {type: 'string'}, host: {type: 'string'}, 'state-dir': {type: 'string'}, help: {type: 'boolean'}}});
+const {values, positionals} = parseArgs({allowPositionals: true, options: {home: {type: 'string'}, profile: {type: 'string'}, port: {type: 'string'}, host: {type: 'string'}, 'state-dir': {type: 'string'}, 'close-child-terminals': {type: 'boolean'}, help: {type: 'boolean'}}});
 if (values.help) {console.log('仅 Linux：node .AAAtoool/restart-dsh.mjs PID 绝对日志路径 绝对报告路径 [--home 数据目录] [--profile web] [--port 3080] [--state-dir 自定义编排目录]'); process.exit(0);}
 if (process.platform !== 'linux') throw new Error('进程识别使用 Linux /proc；其他系统请手动正常重启 DSH');
 const [pidText, logPath, reportPath] = positionals;
@@ -14,10 +14,12 @@ if(logPath===reportPath||existsSync(logPath)||existsSync(reportPath))throw Error
 accessSync(dirname(logPath),constants.W_OK);accessSync(dirname(reportPath),constants.W_OK);
 const proc=`/proc/${pid}`;
 const argv=readFileSync(`${proc}/cmdline`,'utf8').split('\0').filter(Boolean);
-if(!/\/(?:\.bin\/dsh|@deepseek-ai\/dsh\/lib\/bin\.js)$/.test(argv[1] ?? '')||!(argv[2]==='web'||argv.includes('--profile')))throw Error('目标不是可识别的 DSH 进程');
+const entryPath=argv[1] ? realpathSync(argv[1]) : '';
+if(!/\/(?:\.bin\/dsh|@deepseek-ai\/dsh\/lib\/bin\.js)$/.test(entryPath)||!(argv[2]==='web'||argv.includes('--profile')))throw Error('目标不是可识别的 DSH 进程');
 const cwd=readlinkSync(`${proc}/cwd`),exe=readlinkSync(`${proc}/exe`);
 const env=Object.fromEntries(readFileSync(`${proc}/environ`,'utf8').split('\0').filter(s=>s.includes('=')).map(s=>{const i=s.indexOf('=');return[s.slice(0,i),s.slice(i+1)];}));
-if(readFileSync(`${proc}/task/${pid}/children`,'utf8').trim())throw Error('DSH 仍有子进程，停止重启');
+// 仅在用户明确允许关闭人工终端时传入；仍拒绝重启有活动编排任务的服务。
+if(readFileSync(`${proc}/task/${pid}/children`,'utf8').trim()&&!values['close-child-terminals'])throw Error('DSH 仍有子进程，停止重启；用户允许关闭终端后才可传 --close-child-terminals');
 const arg = name => argv.includes(name) ? argv[argv.indexOf(name) + 1] : undefined;
 const target = resolveProfile({home: values.home || env.DSH_HOME || join(env.HOME || homedir(), '.dsh'), profile: values.profile || arg('--profile') || 'web'});
 if(values.profile&&values.profile!==(arg('--profile')||'web'))throw Error('重启保留原 profile，不用于迁移 profile');
@@ -30,6 +32,9 @@ const stateDir=values['state-dir'] || join(target.home, 'orchestrator');
 if(!isAbsolute(stateDir))throw Error('state-dir 必须为绝对路径');
 const runs=(existsSync(stateDir)?readdirSync(stateDir):[]).filter(n=>n.endsWith('.json')).map(n=>JSON.parse(readFileSync(join(stateDir,n),'utf8'))).filter(s=>s.id&&s.tasks);
 if(runs.some(s=>s.status==='running'||s.calls?.some(c=>['starting','running'].includes(c.status))))throw Error('还有运行中的编排任务，停止重启');
+const v2Dir=join(stateDir,'runs-v2');
+const v2Runs=(existsSync(v2Dir)?readdirSync(v2Dir):[]).filter(n=>n.endsWith('.json')).map(n=>JSON.parse(readFileSync(join(v2Dir,n),'utf8')));
+if(v2Runs.some(s=>s.status==='running'||s.calls?.some(c=>['starting','running'].includes(c.status))))throw Error('还有运行中的身份工作流，停止重启');
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 process.kill(pid,'SIGTERM');
 let stopped=false;

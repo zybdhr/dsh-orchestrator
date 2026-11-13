@@ -1,4 +1,4 @@
-import {readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync} from 'node:fs';
+import {readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync, readdirSync, rmSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {join, resolve, basename, dirname} from 'node:path';
 import {parseArgs} from 'node:util';
@@ -21,16 +21,20 @@ const legacy = positionals[1] ? resolve(positionals[1]) : null;
 const target = resolveProfile({home: values.home || (legacy ? dirname(dirname(legacy)) : undefined), profile: values.profile || (legacy ? basename(legacy) : 'web')});
 if (legacy && target.directory !== legacy) throw new Error('旧 profile 路径须为 DSH_HOME/profiles/PROFILE，或使用命名参数');
 const executable = resolveDshCommand({runtime: positionals[0], bin: values['dsh-bin']});
-const archive = resolve(values.archive || join(project, manifest.name + '-' + manifest.version + '.tgz'));
+const archive = resolve(values.archive || join(project, 'dist', manifest.name + '-' + manifest.version + '.tgz'));
 const args = [...executable.args, 'plugin', '--profile', target.profile, 'add', archive, '--save-exact', ...(values.offline ? ['--offline'] : [])];
 if (values['dry-run']) {console.log(JSON.stringify({command: executable.command, args, home: target.home, profileDir: target.directory})); process.exit(0);}
-if (!existsSync(archive)) throw new Error('安装包不存在；请先 npm pack --ignore-scripts');
+if (!existsSync(archive)) throw new Error('安装包不存在；请先 npm run pack');
 const profilePath = join(target.directory, 'package.json');
 if (!existsSync(profilePath)) throw new Error('profile 不存在；请先使用 DSH 初始化对应 profile');
 const existing = JSON.parse(readFileSync(profilePath, 'utf8'));
 if (existing.dependencies?.[manifest.name] && !values.upgrade) throw new Error('已经安装，更新需传入 --upgrade');
-const backup = join(project, '.AAAdooc', 'install-backup-' + new Date().toISOString().replaceAll(':', '-'));
+const backupRoot = join(project, 'work', 'backups', 'install');
+const backup = join(backupRoot, 'install-backup-' + new Date().toISOString().replaceAll(':', '-'));
 mkdirSync(backup, {recursive: true, mode: 0o700});
+// 只保留最近 5 份安装备份，避免记录无限堆积。
+const history = readdirSync(backupRoot).filter(name => name.startsWith('install-backup-')).sort();
+for (const name of history.slice(0, Math.max(0, history.length - 5))) rmSync(join(backupRoot, name), {recursive: true, force: true});
 for (const file of ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml']) if (existsSync(join(target.directory, file))) copyFileSync(join(target.directory, file), join(backup, file));
 const result = spawnSync(executable.command, args, {cwd: project, env: {...process.env, DSH_HOME: target.home}, encoding: 'utf8', timeout: 120000, maxBuffer: 1048576});
 writeFileSync(join(backup, 'install.log'), (result.stdout ?? '') + (result.stderr ?? ''), {mode: 0o600});
