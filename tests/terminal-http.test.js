@@ -5,12 +5,14 @@ import {mountRoutes} from '../src/http.js';
 
 function fixture() {
   let handler; const calls = [];
-  const entry = {id: 'terminal', meta: {owner: 'owner', runId: 'run', taskId: 'task', phase: '执行'}, lease: 'lease'};
+  const entry = {id: 'terminal', meta: {owner: 'owner', runId: 'run', taskId: 'task', phase: '执行'}, lease: 'lease', started: false, status: 'exited'};
   const state = {id: 'run', owner: 'owner', status: 'running', tasks: [], calls: []};
   const pool = {
     list: owner => owner === 'owner' ? [{id: entry.id}] : [],
     owned(id, owner) {if (id !== entry.id || owner !== entry.meta.owner) throw new Error('归属错误'); return entry;},
     async takeover() {if (entry.broken) throw new Error('PTY 不可写'); return {id: entry.id, lease: entry.lease};},
+    async reopen() {calls.push(['reopen']); return {id: entry.id, lease: 'reopened-lease', control: 'human', status: 'waiting'};},
+    snapshot(value) {return {id: value.id, canReopen: value.started === true && ['closed', 'exited', 'failed'].includes(value.status)};},
     async input(id, owner, data, lease) {if (lease !== entry.lease) throw new Error('控制权失效'); calls.push(['input', data]);},
     async release() {calls.push(['release']); return {id: entry.id};},
   };
@@ -24,7 +26,7 @@ function fixture() {
     await handler(req, {writeHead(code) {result.code = code;}, end(text) {result.body = JSON.parse(text);}});
     return result;
   };
-  return {request, calls, state, entry};
+  return {request, calls, state, entry, engine};
 }
 
 test('终端读取和写入均经过认证及来源检查，跨会话操作拒绝', async () => {
@@ -55,4 +57,14 @@ test('已经完成的编排不能通过交还按钮再次执行', async () => {
   const response = await f.request('terminal/control', {id: 'terminal', owner: 'owner', action: 'release', lease: 'lease', resume: true});
   assert.equal(response.code, 400); assert.match(response.body.error, /已结束/);
   assert.equal(f.calls.length, 0);
+});
+
+test('已退出终端重新打开只取得人工控制，不自动继续运行', async () => {
+  const f = fixture(); f.state.status = 'paused'; f.engine.active = null; f.entry.started = true;
+  const response = await f.request('terminal/control', {id: 'terminal', owner: 'owner', action: 'reopen'});
+  assert.equal(response.code, 200); assert.equal(response.body.lease, 'reopened-lease');
+  assert.deepEqual(f.calls, [['reopen']]);
+  f.entry.started = false;
+  assert.equal((await f.request('terminal/control', {id: 'terminal', owner: 'owner', action: 'reopen'})).code, 400);
+  assert.equal((await f.request('terminal/control', {id: 'terminal', owner: 'other', action: 'reopen'})).code, 400);
 });

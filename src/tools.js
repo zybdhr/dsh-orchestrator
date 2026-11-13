@@ -1,8 +1,11 @@
 import { defineTool } from '@deepseek-ai/dsh-tools';
+import {mountSessionEntry} from './v2/session-entry.js';
+import {normalizeSessionTools} from './v2/session-preset.js';
 
 export const name = 'local-orchestrator-tools';
-export const inject = ['orchestrator', 'tools', 'systemPrompt'];
-export const COORDINATOR_TOOLS = Object.freeze(['orchestrator_providers', 'orchestrator_create', 'orchestrator_run', 'orchestrator_status', 'orchestrator_revise', 'orchestrator_control', 'ask_user_question']);
+export const inject = ['orchestrator', 'orchestratorV2', 'tools', 'systemPrompt'];
+export const COORDINATOR_TOOLS = Object.freeze(['orchestrator_providers', 'orchestrator_create', 'orchestrator_run', 'orchestrator_status', 'orchestrator_revise', 'orchestrator_control',
+  'orchestrator_identities', 'orchestrator_workflows', 'orchestrator_flow_start', 'orchestrator_flow_run', 'orchestrator_flow_status', 'orchestrator_flow_control', 'orchestrator_flow_resume', 'orchestrator_flow_draft', 'ask_user_question']);
 // 显式按操作放行，不能用 browser_* 前缀或第三方的 READ_ONLY_TOOLS 豁免集合。
 // 截图/图片读取可产生监控证据及附件缓存，但不允许改业务文件或网页数据。
 export const MONITOR_TOOLS = Object.freeze(['read', 'read_image', 'glob', 'grep', 'web_search', 'web_fetch', 'working_directory',
@@ -10,8 +13,26 @@ export const MONITOR_TOOLS = Object.freeze(['read', 'read_image', 'glob', 'grep'
   'dsh_browser_screenshot', 'dsh_browser_get_value', 'dsh_browser_wait', 'dsh_browser_challenge',
   'dsh_browser_list_tabs', 'dsh_browser_switch_tab', 'dsh_browser_session', 'dsh_browser_history', 'dsh_browser_visited',
   'dsh_browser_scroll', 'dsh_browser_back', 'dsh_browser_forward', 'dsh_browser_refresh']);
-export function coordinatorDenial(exec) {
+export const SESSION_WRITE_TOOLS = Object.freeze(['write', 'edit']);
+export const SESSION_SHELL_TOOLS = Object.freeze(['bash']);
+const MODE_DENIAL = Object.freeze({
+  monitor: '此模式负责只读观察、监控和编排；文件修改、命令、网页业务交互及正式验收必须通过 orchestrator_create / orchestrator_run 委派给 codex 或 claude-code。普通点击、键盘、填表、下载、页面脚本、登录状态操作与重放不属于只读监控。',
+  write: '当前是“可写文件”档：允许 write/edit 改文件，但命令执行、网页业务交互及正式验收仍必须通过编排引擎委派；普通点击、填表、下载与页面脚本仍不允许。',
+  full: '当前是“可写并可执行命令”档：允许 write/edit 与 bash，但网页业务交互和正式验收仍必须通过编排引擎委派；普通点击、填表、下载与页面脚本仍不允许。',
+});
+
+/** 当前档位在只读监控之外额外放行的工具。 */
+export function sessionExtraTools(mode) {
+  const tools = normalizeSessionTools(mode);
+  if (tools === 'write') return [...SESSION_WRITE_TOOLS];
+  if (tools === 'full') return [...SESSION_WRITE_TOOLS, ...SESSION_SHELL_TOOLS];
+  return [];
+}
+
+export function coordinatorDenial(exec, mode = 'monitor') {
+  const tools = normalizeSessionTools(mode);
   if (COORDINATOR_TOOLS.includes(exec.name)) return;
+  if (tools !== 'monitor' && sessionExtraTools(tools).includes(exec.name)) return;
   if (MONITOR_TOOLS.includes(exec.name)) {
     if (exec.name === 'working_directory' && exec.arguments?.cd !== undefined) return '监控协调者只能查询工作目录，不能直接切换目录。';
     if (exec.name === 'dsh_browser_open') {
@@ -22,15 +43,16 @@ export function coordinatorDenial(exec) {
     }
     return;
   }
-  return '此模式负责只读观察、监控和编排；文件修改、命令、网页业务交互及正式验收必须通过 orchestrator_create / orchestrator_run 委派给 codex 或 claude-code。普通点击、键盘、填表、下载、页面脚本、登录状态操作与重放不属于只读监控。';
+  return MODE_DENIAL[tools];
 }
-export function enforceCoordinator(ctx) {
+export function enforceCoordinator(ctx, mode = 'monitor') {
   // 必须挂在预设的 Agent 作用域；禁止以全局守卫影响其他模式及原生执行后端。
   // restrict 只能命名当时已注册的全局工具；后注册或同作用域工具仍由 guard 兜底。
-  const allowed = [...COORDINATOR_TOOLS, ...MONITOR_TOOLS];
+  const tools = normalizeSessionTools(mode);
+  const allowed = [...COORDINATOR_TOOLS, ...MONITOR_TOOLS, ...sessionExtraTools(tools)];
   const deny = ctx.tools.schemas().map(t => t.name).filter(name => !allowed.includes(name));
   if (deny.length) ctx.tools.restrict({deny});
-  ctx.tools.guard(coordinatorDenial);
+  ctx.tools.guard(exec => coordinatorDenial(exec, tools));
 }
 const str = (description, required = true) => ({type: 'string', description, ...(required ? {required: true} : {})});
 const output = {schema: {type: 'string'}, render: (_args, value) => [{type: 'text', text: value}]};
@@ -54,14 +76,27 @@ DSH 的浏览器属于 DSH 会话，不会自动传给 Codex/Claude CLI；后端
 宿主重启/暂停后保留检查点。retry_interrupted=true 可能重新执行未完成任务且不会回滚已有副作用，先检查状态和已修改文件，得到用户对重跑的明确许可；若仅审核中断，恢复只重试审核。整项预算耗尽时向用户说明。
 同一任务执行返工、审核补验分别复用各自的原生会话；不能把 DSH childId 当作原生会话 ID。任务、后端或模型变化会建立新会话。上下文超限会停在检查点，显式恢复后先做独立计预算的压缩；压缩失败才携带已持久化事实换新会话，不能声称完整保留历史。原生历史丢失等恢复错误不得自动重放写入；用户明确同意换新上下文后可用 orchestrator_revise 的 reset_session_ids_json 重置未完成任务的会话，待审核任务保留执行结果。\n模型与调度配置在设置的“多 Agent 编排”，每个模型有独立别名和默认别名；当前会话的“高级AI记录”标签保存本会话每次启动、执行、返回、失败或中断的证据。没有调用记录就不能声称后端已经工作。历史运行只能在所属原会话恢复。最后根据持久化的审核证据汇报实际成果。`;
 
-export function apply(ctx) {
-  enforceCoordinator(ctx);
+export function apply(ctx, config = {}) {
+  // 档位来自插件设置（执行环境 → 运行策略 → 编排会话工具），预设只负责把工具挂全。
+  const configured = (() => {
+    try { return ctx.orchestratorV2?.config?.sessionTools; } catch { return undefined; }
+  })();
+  const sessionTools = normalizeSessionTools(configured ?? config?.sessionTools);
+  enforceCoordinator(ctx, sessionTools);
   const engine = ctx.orchestrator;
+  const v2 = ctx.orchestratorV2;
+  mountSessionEntry(ctx, v2);
   ctx.systemPrompt.section({name: 'local-orchestrator-guidance', order: 85, text: GUIDANCE});
+  // 档位影响可直接使用的工具；提示词必须同步，否则模型仍按“只读”行事。
+  const toolModeText = sessionTools === 'monitor' ? ''
+    : sessionTools === 'write'
+      ? '\n\n当前会话已开启“可写文件”档：你可以直接用 write/edit 改文件。命令执行、网页业务交互与正式验收仍需通过编排引擎委派；直接改文件会绕过流程环节与独立审核，除非用户明确要求，优先委派。'
+      : '\n\n当前会话已开启“可写并可执行命令”档：你可以直接用 write/edit 改文件，也可以运行 bash 命令。网页业务交互与正式验收仍需通过编排引擎委派；直接改动会绕过流程环节与独立审核，除非用户明确要求，优先委派。';
+  if (toolModeText) ctx.systemPrompt.section({name: 'local-orchestrator-session-tools', order: 87, text: toolModeText});
   const owner = exec => { if (!exec.agent) throw new Error('需要所属会话的活动 Agent'); return String(exec.agent.id); };
   function register(name, description, parameters, execute, safe = false) {
     ctx.tools.register(defineTool({name, description, parameters, output, isConcurrencySafe: () => safe,
-      ...(name === 'orchestrator_run' ? {timeoutMs: 3600000} : {}),
+      ...(name === 'orchestrator_run' || name === 'orchestrator_flow_run' ? {timeoutMs: 3600000} : {}),
       async execute(args, exec) { return JSON.stringify(await execute(args, exec)); }}));
   }
   register('orchestrator_providers', '列出可用于调度的后端、模型别名、默认别名及资源上限。', {}, async () => ({providers: engine.providers(), models: engine.modelAliases(), defaultAliases: engine.defaultAliases(), config: engine.config}), true);
@@ -85,4 +120,69 @@ export function apply(ctx) {
   register('orchestrator_control', '按用户要求暂停或取消运行，停止活动子 Agent 并保留执行证据。', {
     run_id: str('运行 id'), action: {type: 'string', required: true, enum: ['pause', 'cancel'], description: '控制动作'},
   }, async (a, e) => summary(engine.control(a.run_id, owner(e), a.action)));
+  // ---- v2：身份、开发流程画布与统一运行 ----
+  register('orchestrator_identities', '管理可复用身份：list/get/save/copy/delete。身份可被 DSH 原生 Agent、Codex、Claude Code 使用；被流程引用时禁止直接删除，需提供替换身份。', {
+    action: {type: 'string', required: true, enum: ['list', 'get', 'save', 'copy', 'delete'], description: '操作'},
+    id: str('身份 id；save 省略表示新建', false),
+    identity_json: str('save 时的身份 JSON（name、responsibility、prompt、model、tools）', false),
+    replace_with: str('delete 时用于替换引用的身份 id', false),
+  }, async a => {
+    if (a.action === 'list') return {identities: v2.identities()};
+    if (a.action === 'get') return v2.identities().find(item => item.id === a.id) ?? (() => {throw new Error('身份不存在');})();
+    if (a.action === 'save') {
+      const input = a.identity_json ? parse(a.identity_json) : {};
+      return {identity: v2.saveIdentity({...input, ...(a.id ? {id: a.id} : {})})};
+    }
+    if (a.action === 'copy') return {identity: v2.copyIdentity(a.id)};
+    if (a.action === 'delete') return v2.deleteIdentity(a.id, {replaceWith: a.replace_with ?? ''});
+    throw new Error('身份操作无效');
+  });
+  register('orchestrator_workflows', '管理开发流程：list/get/save/validate/delete。节点类型 stage/condition/join/loop/end；普通依赖连线禁止成环。', {
+    action: {type: 'string', required: true, enum: ['list', 'get', 'save', 'validate', 'delete'], description: '操作'},
+    id: str('工作流 id', false), workflow_json: str('save/validate 时的工作流 JSON', false),
+  }, async a => {
+    if (a.action === 'list') return {workflows: v2.workflows()};
+    if (a.action === 'get') return v2.findWorkflow(a.id ?? '') ?? (() => {throw new Error('工作流不存在');})();
+    if (a.action === 'validate') return {workflow: v2.validateWorkflow(parse(a.workflow_json ?? ''))};
+    if (a.action === 'save') return {workflow: v2.saveWorkflow(parse(a.workflow_json ?? ''))};
+    if (a.action === 'delete') return v2.deleteWorkflow(a.id ?? '');
+    throw new Error('工作流操作无效');
+  });
+  register('orchestrator_flow_start', '按工作流启动一次运行；目标在启动时输入，流程结构与配置快照随即固定。返回运行摘要，不等待完成。', {
+    workflow_id: str('工作流 id'), goal: str('本次业务目标'), cwd: str('项目绝对路径'),
+    max_concurrency: {type: 'integer', description: '本次全局并发，不能超过配置上限'},
+  }, async (a, e) => v2.start({owner: owner(e), workflowId: a.workflow_id, goal: a.goal, cwd: a.cwd,
+    maxConcurrency: a.max_concurrency, parentAgent: e.agent}));
+  register('orchestrator_flow_run', '启动工作流并等待完成/阻塞/暂停；外部取消会停止活动调用并保存检查点。', {
+    workflow_id: str('工作流 id'), goal: str('本次业务目标'), cwd: str('项目绝对路径'),
+    max_concurrency: {type: 'integer', description: '本次全局并发，不能超过配置上限'},
+  }, async (a, e) => {
+    const started = await v2.start({owner: owner(e), workflowId: a.workflow_id, goal: a.goal, cwd: a.cwd,
+      maxConcurrency: a.max_concurrency, parentAgent: e.agent});
+    return v2.summary(await v2.wait(started.id, owner(e)));
+  });
+  register('orchestrator_flow_status', '读取本会话的流程运行摘要；指定 run_id 时返回环节、循环轮次、工作项与调用记录。', {
+    run_id: str('省略则列出本会话运行摘要', false),
+  }, async (a, e) => {
+    if (!a.run_id) return {runs: v2.list(owner(e))};
+    const run = v2.snapshot(a.run_id, owner(e));
+    return {...v2.summary(run), nodes: Object.fromEntries(Object.entries(run.nodes ?? {}).map(([id, nr]) => [id,
+      {...nr, items: (nr.items ?? []).map(({output, ...item}) => ({...item, ...(output ? {output: output.slice(0, 1600)} : {})})),
+        rounds: (nr.rounds ?? []).map(round => ({...round, outputs: undefined}))}])),
+    calls: (run.calls ?? []).slice(-40).map(({input, output, ...call}) => ({...call, ...(output ? {output: output.slice(0, 1600)} : {})})),
+    events: (run.events ?? []).slice(-20), messages: (run.messages ?? []).slice(-100)};
+  }, true);
+  register('orchestrator_flow_control', '暂停或取消流程运行；暂停会停止继续调度并取消活动调用。', {
+    run_id: str('运行 id'), action: {type: 'string', required: true, enum: ['pause', 'cancel'], description: '控制动作'},
+  }, async (a, e) => v2.control(a.run_id, owner(e), a.action));
+  register('orchestrator_flow_resume', '从检查点恢复暂停的流程；已完成工作项不会重跑。存在中断写入时需用户明确确认。', {
+    run_id: str('运行 id'), confirm_interrupted_write: {type: 'boolean', description: '仅当用户确认重试中断写入时设 true'},
+  }, async (a, e) => (await v2.resume({id: a.run_id, owner: owner(e), confirmInterrupted: a.confirm_interrupted_write === true, parentAgent: e.agent})).run);
+  register('orchestrator_flow_draft', '让 AI 生成流程画布草稿；返回尚未保存的草稿，可校验后保存。', {
+    goal: str('流程要解决的目标'), cwd: str('项目绝对路径'),
+    backend: {type: 'string', enum: ['dsh', 'codex', 'claude-code'], description: '生成草稿使用的后端'},
+    provider: str('可选提供方', false), model: str('可选模型', false), alias: str('可选模型别名', false),
+    reasoning_effort: str('可选推理强度', false),
+  }, async (a, e) => ({workflow: await v2.draft({owner: owner(e), goal: a.goal, cwd: a.cwd, backend: a.backend,
+    provider: a.provider, model: a.model, alias: a.alias, reasoningEffort: a.reasoning_effort})}));
 }

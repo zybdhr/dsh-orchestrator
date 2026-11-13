@@ -1,41 +1,47 @@
+# 编排会话（会话里那个中转/监控 Agent）的预设。
+# 预设由组合层声明：宿主不把 agentPresets 暴露给插件，运行时注册不可行。
+# 这里挂“全量工具”，实际放行哪些由 dsh-local-orchestrator/tools 在创建会话时
+# 读取插件配置（执行环境 → 运行策略 → 编排会话工具）再用 restrict/guard 收窄，
+# 因此档位在设置里切换即可，不需要新建会话时另选预设。
 - insert:
-    - id: local-orchestrator
-      name: dsh-local-orchestrator
     - id: preset-orchestrator
       name: '@deepseek-ai/dsh-agent-preset'
       config:
         id: orchestrator
         name: 多 Agent 编排
-        description: 按任务图调度多个后端，独立审核、有限返工和检查点恢复。
+        description: 选择已有工作流，发送第一条消息启动；按流程确认、执行与验收。
         order: 5
         plugins:
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:
-              prefix: 你是多 Agent 编排的监控协调者。直接只读查看页面、文件和运行证据，通过编排引擎委派修改、命令及独立验收，根据真实状态汇报。默认以简体中文交流。
+              prefix: 你是多 Agent 编排的协调者。直接查看页面、文件和运行证据，通过编排引擎委派修改、命令及独立验收，根据真实状态汇报；能直接用什么工具取决于本机“编排会话工具”档位。默认以简体中文交流。
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'
             config:
               maxBytes: 65536
           - id: time-context
             name: '@deepseek-ai/dsh-time-context'
-          - id: orchestrator-tools
-            name: dsh-local-orchestrator/tools
           - id: monitor-files
             name: '@deepseek-ai/dsh-tool-fs'
             config:
               read: true
               readImage: true
-              write: false
-              edit: false
+              write: true
+              edit: true
           - id: monitor-search
             name: '@deepseek-ai/dsh-tool-fs-search'
             config:
               sampleOverCapGlobResults: false
+          - id: monitor-shell
+            name: '@deepseek-ai/dsh-tool-bash'
           - id: monitor-web
             name: '@deepseek-ai/dsh-tool-web'
           - id: tool-ask-user
             name: '@deepseek-ai/dsh-tool-ask-user'
+          # 必须排在工具之后：它的 apply 读取当前档位，对已注册工具做 restrict/guard。
+          - id: orchestrator-tools
+            name: dsh-local-orchestrator/tools
           - id: compaction
             name: cordis:group
             group: true
