@@ -48,4 +48,4 @@ npm run check:share
 
 真实 CLI/DSH 协议有变化时，核对接口和资源释放行为；不根据屏幕静默推断完成。新增兼容设置应限定到对应子进程，避免修改用户全局账号或 CLI 配置。
 
-提交前运行相关测试、`npm run check:share`，检查 `git diff --cached`。不要提交 API 密钥、Cookie、带 token 的 URL、会话历史、终端屏幕或真实项目数据。
+提交前运行相关测试、`npm run check:share`，检查 `git diff --cached`。不要提交 API 密钥、Cookie、带 token 的 URL、会话历史、实时活动记录或真实项目数据。

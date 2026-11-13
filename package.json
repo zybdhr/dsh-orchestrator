@@ -1,6 +1,6 @@
 {
   "name": "dsh-local-orchestrator",
-  "version": "0.21.52",
+  "version": "0.22.0",
   "private": true,
   "description": "DSH 多 Agent 编排：身份、流程画布、条件分支、有限循环和版本化运行快照",
   "type": "module",
@@ -21,9 +21,6 @@
   "engines": {
     "node": ">=22",
     "dsh": ">=0.2.1-rc.2 <0.3.0"
-  },
-  "dependencies": {
-    "@xterm/headless": "6.0.0"
   },
   "peerDependencies": {
     "@deepseek-ai/dsh-sdk-protocol": "0.2.1-rc.5",
