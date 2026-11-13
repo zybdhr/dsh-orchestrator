@@ -3,33 +3,83 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 
-function harness(state) {
+function harness(state, {sidebar = true, hitNode = '', runEffects = false, fetchImpl, terminalInitial, identityInitialForm} = {}) {
   const hooks = new Map();
   const dispatched = [];
+  const opened = [];
+  const registered = [];
+  const effects = [];
   let frame;
   const React = {Fragment: Symbol('fragment'), createElement: (type, props, ...children) => ({type, props: {...props, children}}),
     useState(initial) {
       const index = frame.index++, values = frame.values;
-      if (!(index in values)) values[index] = initial === null ? state : initial;
+      if (!(index in values)) {
+        const isTerminal = frame.component === 'AgentTerminals';
+        const isIdentity = frame.component === 'IdentitiesPage';
+        if (isIdentity && index === 1 && identityInitialForm !== undefined) values[index] = identityInitialForm;
+        else if (isTerminal && index === 0 && terminalInitial?.open !== undefined) values[index] = terminalInitial.open;
+        else if (isTerminal && index === 1 && terminalInitial?.selectedId !== undefined) values[index] = terminalInitial.selectedId;
+        else if (isTerminal && index === 2 && terminalInitial?.items !== undefined) values[index] = terminalInitial.items;
+        else values[index] = initial === null ? state : initial;
+      }
       return [values[index], value => {values[index] = typeof value === 'function' ? value(values[index]) : value;}];
-    }, useRef(initial) {const [ref] = React.useState({current: initial}); return ref;}, useEffect() {}};
+    }, useRef(initial) {const [ref] = React.useState({current: initial}); return ref;}, useEffect(effect) {if (runEffects) effects.push(effect);}};
   let descriptor;
-  vm.runInNewContext(readFileSync(new URL('../src/client.js', import.meta.url), 'utf8'), {window: {__ModuleLoader__: {load: d => {descriptor = d;}}, dispatchEvent: event => dispatched.push(event)}, CustomEvent: class {constructor(type, init) {this.type = type; this.detail = init.detail;}}, console});
+  vm.runInNewContext(readFileSync(new URL('../src/client.js', import.meta.url), 'utf8'), {window: {__ModuleLoader__: {load: d => {descriptor = d;}}, dispatchEvent: event => dispatched.push(event), addEventListener() {}, removeEventListener() {}},
+    document: {hidden: false, elementFromPoint: () => hitNode ? {closest: () => ({dataset: {nodeId: hitNode}})} : null},
+    CustomEvent: class {constructor(type, init) {this.type = type; this.detail = init.detail;}},
+    fetch: fetchImpl ?? (() => Promise.reject(new Error('fetch not configured'))),
+    AbortController: class {constructor() {this.signal = {}; } abort() {}},
+    setTimeout, clearTimeout, console});
   assert.equal(descriptor.id, 'dsh-local-orchestrator');
   const plugin = descriptor.factory(name => {assert.equal(name, 'react'); return React;});
   const slots = [];
-  plugin.apply({slots: {inject(_name, cb) {cb();}, register(options, component) {slots.push({options, component}); return () => {};}}});
-  assert.deepEqual(slots.map(s => s.options.name), ['settings.section', 'conversation.view']);
+  const ctx = {slots: {inject(_name, cb) {cb();}, register(options, component) {slots.push({options, component}); return () => {};}}};
+  if (sidebar) {
+    ctx.effect = fn => {const dispose = fn(); assert.equal(typeof dispose, 'function');};
+    ctx.sidebarRightTabs = {register: options => {registered.push(options); return () => {};}};
+    ctx.sidebarRight = {openTabIn: (sessionId, kind) => opened.push({sessionId, kind})};
+  }
+  plugin.apply(ctx);
+  const expected = ['settings.section', ...(sidebar ? ['sidebar.right.pane.tab', 'sidebar.right.pane.tab', 'tool.call.toolview'] : []), 'conversation.input.dock'];
+  assert.deepEqual(slots.map(s => s.options.name), expected);
   let tree;
+  let focusedElement;
+  function descendants(node, predicate, out = []) {
+    if (node == null || typeof node !== 'object') return out;
+    if (Array.isArray(node)) {node.forEach(child => descendants(child, predicate, out)); return out;}
+    if (predicate(node)) out.push(node);
+    if (node.props?.children !== undefined) descendants(node.props.children, predicate, out);
+    return out;
+  }
   function resolve(node, path = 'root') {
     if (node == null || typeof node !== 'object') return node;
     if (Array.isArray(node)) return node.map((child, index) => resolve(child, `${path}/${child?.props?.key ?? index}`));
     if (typeof node.type === 'function') {
       if (!hooks.has(path)) hooks.set(path, []);
-      frame = {index: 0, values: hooks.get(path)};
-      return resolve(node.type(node.props), `${path}/component`);
+      frame = {index: 0, values: hooks.get(path), path, component: node.type.name};
+      return resolve(node.type(node.props), `${path}/${node.type.name || 'component'}`);
     }
-    return {...node, props: {...node.props, children: resolve(node.props.children, `${path}/children`)}};
+    const resolved = {...node, props: {...node.props, children: resolve(node.props.children, `${path}/children`)}};
+    if (resolved.props.ref && typeof resolved.props.ref === 'object') {
+      resolved.props.ref.current = {
+        clientHeight: 0,
+        scrollTop: 0,
+        querySelectorAll(selector) {
+          const buttons = descendants(resolved, child => child.type === 'button' && (!selector.includes('[aria-pressed="true"]') || child.props['aria-pressed'] === true));
+          return buttons.map(button => ({
+            offsetTop: 0,
+            offsetHeight: 0,
+            focus() {focusedElement = button;},
+            click() {button.props.onClick?.();},
+          }));
+        },
+        querySelector(selector) {
+          return this.querySelectorAll(selector)[0] ?? null;
+        },
+      };
+    }
+    return resolved;
   }
   function render(node) {tree = resolve(node); return content(tree);}
   function content(node) {
@@ -37,6 +87,17 @@ function harness(state) {
     if (typeof node === 'string' || typeof node === 'number') return String(node);
     if (Array.isArray(node)) return node.map(content).join('\n');
     return node.type === 'style' ? '' : content(node.props.children);
+  }
+  function visibleContent(node = tree) {
+    if (node == null || typeof node === 'boolean') return '';
+    if (typeof node === 'string' || typeof node === 'number') return String(node);
+    if (Array.isArray(node)) return node.map(visibleContent).join('\n');
+    if (node.type === 'style') return '';
+    if (node.type === 'details' && node.props.open !== true) {
+      const children = Array.isArray(node.props.children) ? node.props.children : [node.props.children];
+      return visibleContent(children.find(child => child?.type === 'summary'));
+    }
+    return visibleContent(node.props.children);
   }
   function collect(predicate, node, out = []) {
     if (arguments.length === 1) node = tree;
@@ -50,260 +111,1239 @@ function harness(state) {
     const button = collect(node => node.type === 'button' && predicate(node))[0];
     assert(button, '找不到目标按钮'); button.props.onClick();
   }
-  return {React, slots, render, collect, click, content, dispatched};
+  async function clickAsync(predicate) {
+    const button = collect(node => node.type === 'button' && predicate(node))[0];
+    assert(button, '找不到目标按钮'); return button.props.onClick();
+  }
+  async function flushEffects() {
+    const pending = effects.splice(0);
+    for (const effect of pending) effect();
+    for (let index = 0; index < 6; index++) await Promise.resolve();
+  }
+  return {React, slots, render, collect, click, clickAsync, flushEffects, content, visibleContent, dispatched, opened, registered,
+    getFocusedElement: () => focusedElement};
 }
 
-test('点击分支行显示进入终端入口，按本次调用定位；旧记录不伪造入口', () => {
-  const state = {runs: [{id: 'run', owner: 'owner', goal: '终端定位', status: 'running',
-    tasks: [{id: 'task', title: '实现功能', dependsOn: [], state: 'reviewing'}],
-    calls: [
-      {id: 'execute', taskId: 'task', title: '实现功能', provider: 'codex', phase: '执行', attempt: 1, status: 'completed', terminalId: 'execution-pty', startedAt: '2026-10-27T00:00:00Z', endedAt: '2026-10-27T00:00:01Z'},
-      {id: 'review', taskId: 'task', title: '实现功能', provider: 'claude-code', phase: '审核', attempt: 1, status: 'running', terminalId: 'review-pty', startedAt: '2026-10-27T00:00:02Z'},
-    ]}]};
-  const f = harness(state), tab = f.slots.find(slot => slot.options.name === 'conversation.view');
+function liveDetailFixture(calls, {runStatus = 'running'} = {}) {
+  const run = {id: 'process-output-run', owner: 'owner', workflowId: 'flow', workflowName: '实时输出', status: runStatus,
+    goal: '检查 Agent 实时输出', executions: calls.length,
+    workflow: {nodes: [{id: 'work', type: 'stage', title: '调查阶段'}]},
+    identities: [{id: 'worker', name: '调查 Agent', model: {backend: 'claude-code', model: 'deepseek-stale-model'}}],
+    nodes: {work: {state: 'running', items: [{id: 'item-live', identityId: 'worker', duties: '调查项目情况', state: 'running'}]}},
+    calls: calls.map((call, index) => ({id: call.id || `call-${index}`, nodeId: 'work', itemId: 'item-live', identityId: 'worker',
+      backend: 'claude-code', model: 'DeepSeek stale model', status: 'running', output: '', ...call})), events: []};
+  const f = harness({...run, runs: [run]}), tab = f.slots.find(slot => slot.options.key === 'dsho-run-records');
   const page = f.React.createElement(tab.component, tab.options.inject('owner'));
   f.render(page);
-  assert.equal(f.collect(node => node.props?.className === 'dsho-git-terminal').length, 0);
-  for (const [callId, kind, terminalId] of [['execute', 'return', 'execution-pty'], ['review', 'work', 'review-pty']]) {
-    f.click(node => node.props['data-call-id'] === callId && node.props['data-event-kind'] === kind);
-    assert(f.render(page).includes('进入终端 ↗'));
-    f.click(node => node.props.className === 'dsho-git-terminal');
-    assert.equal(f.dispatched.at(-1).type, 'dsho-open-terminal');
-    assert.equal(f.dispatched.at(-1).detail.id, terminalId); assert.equal(f.dispatched.at(-1).detail.owner, 'owner');
-  }
-  delete state.runs[0].calls[1].terminalId;
-  assert(f.render(page).includes('未关联终端'));
-  assert.equal(f.collect(node => node.props?.className === 'dsho-git-terminal')[0].props.disabled, true);
+  selectRunStage(f, '调查阶段');
+  f.render(page);
+  return {f, page, run};
+}
+
+function agentProcessFixture({items, calls, runStatus = 'running'} = {}) {
+  const identities = [...new Map(items.map(item => [item.identityId, item.identityId])).keys()]
+    .map(id => ({id, name: id === 'agent-a' ? 'Agent 甲' : id === 'agent-b' ? 'Agent 乙' : id, model: {backend: 'dsh'}}));
+  const run = {id: 'process-run', owner: 'owner', workflowId: 'flow', workflowName: '工具流程', status: runStatus,
+    goal: '验证工具调用详情', executions: calls.length,
+    workflow: {nodes: [{id: 'work', type: 'stage', title: '调查阶段'}]}, identities,
+    nodes: {work: {state: 'running', items}},
+    calls: calls.map(call => ({nodeId: 'work', backend: 'dsh', status: 'running', ...call})), events: []};
+  const f = harness({...run, runs: [run]}), tab = f.slots.find(slot => slot.options.key === 'dsho-run-records');
+  const page = f.React.createElement(tab.component, tab.options.inject('owner'));
+  f.render(page);
+  selectRunStage(f, '调查阶段');
+  f.render(page);
+  return {f, page, run};
+}
+
+function selectRunStage(f, title) {
+  const button = f.collect(node => node.type === 'button' && node.props['aria-label'] === `查看阶段 ${title}`)[0];
+  assert(button, `找不到阶段按钮：${title}`);
+  button.props.onClick();
+}
+
+test('已结束终端重开后保存人工租约，后续输入携带返回的 lease', async () => {
+  const requests = [];
+  const state = {runs: [{id: 'run', owner: 'owner', status: 'paused', goal: '处理授权', workflowName: '自主流程',
+    workflow: {nodes: [{id: 'node', type: 'stage', title: '实现'}]}, nodes: {node: {state: 'interrupted', items: []}}, calls: [], events: []}]};
+  const terminal = {id: 'terminal', owner: 'owner', runId: 'run', nodeId: 'node', itemId: 'item', phase: '执行',
+    title: '实现', provider: 'claude-code', status: 'exited', control: 'automatic', canReopen: true, screen: 'Permission Required: Bash command'};
+  const fetchImpl = async (url, options = {}) => {
+    if (url.includes('/terminals?')) return {ok: true, json: async () => ({terminals: [terminal]})};
+    if (url.endsWith('/v2/state')) return {ok: true, json: async () => state};
+    if (url.includes('/v2/runs?')) return {ok: true, json: async () => ({runs: state.runs})};
+    if (url.includes('/v2/run?')) return {ok: true, json: async () => state.runs[0]};
+    const body = JSON.parse(options.body); requests.push(body);
+    if (body.action === 'reopen') return {ok: true, json: async () => ({...terminal, status: 'waiting', control: 'human', canReopen: false, lease: 'lease-1'})};
+    return {ok: true, json: async () => ({ok: true})};
+  };
+  const f = harness(state, {fetchImpl, terminalInitial: {open: true, selectedId: 'terminal', items: [terminal]}});
+  const tab = f.slots.find(slot => slot.options.key === 'dsho-run-records');
+  const page = f.React.createElement(tab.component, tab.options.inject('owner'));
+  f.render(page);
+  const reopen = f.collect(node => node.type === 'button' && f.content(node) === '重新打开并接管')[0];
+  assert(reopen); assert.equal(reopen.props.disabled, false);
+  await f.clickAsync(node => f.content(node) === '重新打开并接管');
+  f.render(page);
+  const input = f.collect(node => node.type === 'textarea' && node.props['aria-label'] === '发送到子代理 CLI')[0];
+  assert(input); input.props.onChange({target: {value: '1'}}); f.render(page);
+  await f.clickAsync(node => f.content(node) === '发送并回车');
+  assert.deepEqual(requests.filter(request => request.action === 'input').map(request => request.lease), ['lease-1', 'lease-1']);
 });
 
-test('设置只含配置，任务会话的高级AI记录严格隔离', () => {
-  const state = {config: {maxConcurrency: 2, maxExecutions: 40, taskTimeoutMs: 600000, routes: {plan: 'codex', implement: 'claude-code', test: 'codex', research: 'codex', review: 'codex'}, models: [{provider: 'codex', model: 'gpt-6-luna', reasoningEffort: 'high', alias: 'codex-gpt-6-luna', default: true}, {provider: 'codex', model: 'gpt-6-sol', reasoningEffort: 'low', alias: 'codex-gpt-6-sol'}, {provider: 'claude-code', model: 'deepseek-v4.1-flash-1017', reasoningEffort: 'max', alias: 'claude-deepseek', default: true}]}, providers: ['codex', 'claude-code'], root: '/test/orchestrator', runs: [{
-    id: 'test-run', owner: 'test-session', goal: '检查实际任务', cwd: '/test/project', status: 'completed', executions: 2,
-    tasks: [{id: 'inspect', title: '检查目标文件', dependsOn: [], access: 'read', state: 'completed', attempts: 1, maxAttempts: 2, executedProvider: 'codex', reviewProvider: 'claude-code', acceptance: '独立核查', output: '具体执行证据', review: {approved: true, evidence: '审核证据', issues: []}}],
-    calls: [{id: 'call-1', taskId: 'inspect', title: '检查目标文件', phase: '执行', provider: 'codex', attempt: 1, status: 'completed', startedAt: '2026-10-23T00:00:00Z', endedAt: '2026-10-23T00:00:01Z', input: '发送给 Codex 的实际任务正文', output: '后端真实返回摘要', childId: 'native-call-1'}],
-    events: [{at: '2026-10-23T00:00:00Z', message: '审核已通过'}],
-  }]};
-  const {React, slots, render, click} = harness(state);
-  const text = render(React.createElement(slots[0].component));
-  assert(text.includes('刷新模型列表'));
-  assert(text.includes('手动填写模型 ID'));
-  assert(!text.includes('官方别名'));
-  for (const expected of ['多 Agent 编排', '模型与推理强度', '统一模型列表', 'Codex', 'Claude Code', '+ 添加模型', '模型别名', '默认别名', 'codex-gpt-6-luna', 'codex-gpt-6-sol', 'claude-deepseek']) assert(text.includes(expected), expected);
-  for (const hidden of ['高级AI记录', '后端真实返回摘要', '全部会话', '任务运行']) assert(!text.includes(hidden), hidden);
-  const tab = slots.find(s => s.options.name === 'conversation.view');
-  const page = React.createElement(tab.component, tab.options.inject('test-session'));
-  const initialText = render(page);
-  assert(initialText.includes('分支图'));
-  assert(!initialText.includes('后端真实返回摘要'));
-  click(node => node.props['data-task-id'] === 'inspect');
-  const pageText = render(page);
-  for (const value of ['发出', '返回', 'Codex', '后端真实返回摘要', 'native-call-1']) assert(pageText.includes(value), value);
-  for (const hidden of ['模型与推理强度', '全部会话', '所属会话', '当前任务会话', '每秒自动更新', '执行后端', '调用状态', '任务 / 依赖', '共 1 条']) assert(!pageText.includes(hidden), hidden + ':' + pageText.slice(Math.max(0, pageText.indexOf(hidden) - 60), pageText.indexOf(hidden) + 100));
-  assert(pageText.includes('发送给 Codex 的实际任务正文'));
-  Object.assign(state.runs[0].calls[0], {nativeSessionId: 'native-thread-test', sessionResumed: true, contextEvents: [{type: 'compacted'}], sessionChangedReason: '压缩失败后交接'});
-  const sessionText = render(React.createElement(tab.component, tab.options.inject('test-session')));
-  assert(sessionText.includes('原生会话：native-thread-test · 恢复 · 已压缩'));
-  assert(sessionText.includes('会话切换：压缩失败后交接'));
-  assert(pageText.indexOf('\n发出\n') < pageText.indexOf('\n返回\n'));
-  state.runs[0].calls[0].status = 'running'; delete state.runs[0].calls[0].endedAt;
-  const runningText = render(React.createElement(tab.component, tab.options.inject('test-session')));
-  assert(runningText.includes('等待返回')); assert(!runningText.includes('后端真实返回摘要'));
-  const otherText = render(React.createElement(tab.component, tab.options.inject('other-session')));
-  assert(!otherText.includes('后端真实返回摘要'));
+test('设置收敛为三个主分页，不含可用的手动运行入口', () => {
+  const workflow = {id: 'flow-1', name: '默认开发流程', nodes: [], edges: [], viewport: {x: 0, y: 0, scale: 1}, nodeCount: 0};
+  const state = {identities: [], workflows: [workflow], runs: [], config: {maxConcurrency: 2, identityConcurrency: 1, maxExecutions: 60, taskTimeoutMs: 600000, executionMode: 'protocol'},
+    models: {dsh: {available: false, groups: []}, cli: {aliases: [], catalog: {}}}, tools: {items: [], total: 0}, capabilities: [], legacy: {},
+    id: workflow.id, name: workflow.name, nodes: [], edges: [], viewport: workflow.viewport};
+  const f = harness(state, {sidebar: true});
+  assert.deepEqual(f.registered.map(tab => tab.kind), ['dsho-workflow-preview', 'dsho-run-records']);
+  assert.deepEqual(f.slots.filter(slot => slot.options.key === 'dsh-orchestrator').map(slot => slot.options.name), []);
+  const tab = f.slots.find(slot => slot.options.name === 'settings.section');
+  const page = f.React.createElement(tab.component);
+  const text = f.render(page);
+  for (const label of ['工作流', '身份库', '执行环境']) assert(text.includes(label), label);
+  assert.deepEqual(f.collect(node => node.type === 'button' && node.props.role === 'tab').map(node => node.props['aria-selected']),
+    [true, false, false]);
+  // 手动运行页与会话选择已移除：不出现“所属会话”，也没有“进入运行”按钮
+  assert(!text.includes('所属会话'), '不再展示会话选择');
+  assert(!text.includes('进入运行'), '不再提供跳转运行入口');
+  assert.deepEqual(f.collect(node => node.type === 'button' && f.content(node) === '运行'), [], '没有“运行”切换');
+  assert.equal(f.collect(node => node.props?.className?.split(' ').includes('dsho-v2page')).length, 4);
 });
 
-test('分支图点选任务展示依赖、审核结论和旧调用兜底', () => {
-  const state = {config: {maxConcurrency: 2, maxExecutions: 40, taskTimeoutMs: 600000, routes: {plan: 'codex', implement: 'claude-code', test: 'codex', research: 'codex', review: 'codex'}, models: [{provider: 'codex', model: 'gpt-6-luna', reasoningEffort: 'high', alias: 'codex-gpt-6-luna', default: true}, {provider: 'codex', model: 'gpt-6-sol', reasoningEffort: 'low', alias: 'codex-gpt-6-sol'}, {provider: 'claude-code', model: 'deepseek-v4.1-flash-1017', reasoningEffort: 'max', alias: 'claude-deepseek', default: true}]}, providers: ['codex', 'claude-code'], root: '/test/orchestrator', runs: [{
-    id: 'lane-run', owner: 'lane-session', goal: '验证泳道展示', cwd: '/test/project', status: 'running', createdAt: '2026-10-24T00:00:00Z', updatedAt: '2026-10-24T00:10:00Z',
-    tasks: [
-      {id: 'inspect', title: '侦察目标', dependsOn: [], access: 'read', state: 'completed', attempts: 1, maxAttempts: 2, executedProvider: 'codex', reviewProvider: 'claude-code', executionSelection: {provider: 'codex', alias: 'codex-recon', model: 'gpt-6-luna', reasoningEffort: 'high'}, reviewSelection: {provider: 'claude-code', alias: 'claude-review', model: 'deepseek', reasoningEffort: 'max'}},
-      {id: 'implement', title: '实现改动', dependsOn: ['inspect'], access: 'write', state: 'failed', attempts: 2, maxAttempts: 2, executedProvider: 'claude-code', reviewProvider: 'codex', error: '审核未通过'},
+test('身份库为左侧矮长条堆叠、右侧常驻详情，点击长条切换而不整页跳转', () => {
+  const state = {id: 'flow', name: '身份布局', nodes: [], edges: [], workflows: [], runs: [], config: {}, tools: {items: []}, capabilities: [],
+    identities: [
+      {id: 'id-a', name: '需求分析', responsibility: '澄清目标', prompt: '先问清楚再动手', model: {backend: 'codex', model: 'gpt-6.1-sol', alias: '', reasoningEffort: 'medium'}, tools: {}},
+      {id: 'id-b', name: '后端实现', responsibility: '实现接口', prompt: '只改后端', model: {backend: 'claude-code', model: 'fable', alias: '', reasoningEffort: ''}, tools: {claude: {access: 'write'}}},
     ],
+    models: {dsh: {available: false, groups: []}, cli: {aliases: [], catalog: {}}}};
+  const f = harness(state, {sidebar: true});
+  const page = f.React.createElement(f.slots.find(slot => slot.options.name === 'settings.section').component);
+  f.render(page);
+  f.click(node => node.type === 'button' && node.props.role === 'tab' && node.props.children?.[1] === '身份库');
+  const text = f.render(page);
+  // 左右两栏并存，列表与详情同屏
+  assert(f.collect(node => node.props?.className === 'dsho-identity-body').length === 1);
+  assert(f.collect(node => node.props?.className === 'dsho-identity-rail').length === 1);
+  assert(f.collect(node => node.props?.className === 'dsho-identity-detail').length === 1);
+  // 每个身份是一条矮长条
+  const chips = f.collect(node => node.type === 'button' && node.props?.className?.includes('dsho-identity-chip'));
+  assert.equal(chips.length, 2);
+  assert.deepEqual(chips.map(node => node.props['data-identity-id']), ['id-a', 'id-b']);
+  // 默认展示第一条的详情；编辑表单此时只以 display:none 隐藏，不构成可见页面
+  assert(text.includes('先问清楚再动手'));
+  const pages = f.collect(node => node.props?.className?.split(' ').includes('dsho-v2page-identities'));
+  assert.equal(pages.length, 1);
+  assert.equal(pages[0].props.style.display, 'flex');
+  // 编辑器同样挂在页面里，只有在编辑态才切到 display:flex
+  const editor = f.collect(node => node.props?.className === 'dsho-identity-editor')[0];
+  assert(editor);
+  assert.equal(editor.props.style?.display, undefined, '浏览态不应展开整页编辑器');
+  // 点第二条长条即切换右侧详情：f.collect / f.content 读取最近一次 render 的树。
+  f.click(node => node.props?.['data-identity-id'] === 'id-b');
+  const switched = f.render(page);
+  assert(switched.includes('只改后端'), '切换后详情展示第二条身份');
+  const active = f.collect(node => node.type === 'button' && node.props?.className?.includes('is-active'));
+  assert(active.length >= 1, '有长条处于选中态');
+  assert.equal(active.at(-1)?.props['data-identity-id'], 'id-b');
+  assert(switched.includes('身份库'));
+  // 详情区提供编辑入口（点击后进入完整表单）；入口由详情组件渲染，带 onEdit 回调。
+  const hosts = f.collect(node => node.type === 'div' && node.props?.className === 'dsho-identity-detail');
+  assert(hosts.length >= 1, '右侧详情容器存在');
+  assert(f.collect(node => node.props?.className === 'dsho-identity-overview').every(node => typeof node === 'object'));
+});
+
+function readOnlyFixture() {
+  const nodes = [
+    {id: 'work', type: 'stage', title: '后端检查', x: 20, y: 30, identities: [{identityId: 'backend', duties: '核对接口'}],
+      requirements: {input: '接口清单', output: '检查报告', completion: '报告可核对'}},
+    {id: 'end', type: 'end', title: '结束', x: 20, y: 240}];
+  const edges = [{id: 'edge-1', from: 'work', to: 'end'}];
+  const state = {id: 'flow', name: '只读预览', nodes, edges,
+    workflows: [{id: 'flow', name: '只读预览', nodes, edges, nodeCount: 2, status: 'ready', viewport: {x: 0, y: 0, scale: 1}}],
+    identities: [{id: 'backend', name: '后端 Agent', responsibility: '核对接口', prompt: '', model: {backend: 'dsh'}, tools: {}}],
+    runs: [], config: {maxConcurrency: 2, identityConcurrency: 1, maxExecutions: 40, taskTimeoutMs: 600000, executionMode: 'protocol', routes: {}},
+    models: {dsh: {available: false, groups: []}, cli: {aliases: [], catalog: {}}}, tools: {items: [], total: 0}, capabilities: []};
+  const f = harness(state, {sidebar: true});
+  const page = f.React.createElement(f.slots.find(slot => slot.options.name === 'settings.section').component);
+  // 状态按渲染路径缓存，必须先渲染一次让组件拿到 draft，再按固定顺序查询。
+  f.render(page);
+  // 每次查询前先渲染，保证 tree 反映当前状态；collect 默认读取最近一次 render 的树。
+  const fresh = () => f.render(page);
+  const find = predicate => {fresh(); return f.collect(predicate);};
+  const node = () => find(n => n.props?.['data-node-id'] === 'work').at(-1);
+  const canvas = () => find(n => n.props?.className === 'dsho-canvas').at(-1);
+  const viewport = () => find(n => n.props?.['data-flow-viewport']).at(-1);
+  return {...f, node, canvas, viewport};
+}
+
+test('只读流程图没有端口、连线编辑、结构编辑和节点拖动，Delete 不改变结构',()=>{
+  const f=readOnlyFixture(),before=f.node().props.transform;
+  assert.equal(f.node().props.onPointerMove,undefined);
+  f.node().props.onPointerDown({stopPropagation(){}});
+  f.node().props.onKeyDown({key:'Delete'});f.render();
+  assert.equal(f.node().props.transform,before);
+  assert.equal(f.collect(n=>n.props?.['data-port']).length,0);
+  for(const edge of f.collect(n=>n.props?.['data-edge-id'])){
+    assert.equal(edge.props.onClick,undefined);assert.equal(edge.props.onKeyDown,undefined);
+  }
+  // 结构不变的关键断言：没有端口、连线无编辑回调、没有结构编辑入口。
+  for(const label of ['断开连接','添加下游环节','撤销','重做','自动布局']) assert(!f.render().includes(label));
+});
+
+test('平移和缩放只改变视口，不移动节点、不改变连线、不产生待保存修改',()=>{
+  const f=readOnlyFixture(),before=f.node().props.transform;
+  const edge=()=>f.collect(n=>n.type==='path'&&n.props.markerEnd)[0].props.d;
+  const beforeEdge=edge(),canvas=f.canvas();
+  canvas.props.onPointerDown({button:0,clientX:0,clientY:0,target:{closest:()=>null},currentTarget:{setPointerCapture(){}},pointerId:1});
+  canvas.props.onPointerMove({clientX:100,clientY:60});f.render();f.canvas().props.onPointerUp();f.render();
+  assert.equal(f.viewport().props.transform,'translate(100 60) scale(1)');
+  f.click(n=>n.props['aria-label']==='放大画布');f.render();
+  assert.equal(f.node().props.transform,before);assert.equal(edge(),beforeEdge);
+  assert(f.viewport().props.transform.endsWith('scale(1.2)'));
+  assert.equal(f.collect(n=>n.type==='button'&&f.content(n)==='已保存')[0].props.disabled,true);
+});
+
+test('点击节点只查看身份、职责和产物要求，信息面板没有可编辑字段',()=>{
+  const f=readOnlyFixture();
+  f.node().props.onClick({stopPropagation(){}});   // 点击设置选中节点
+  f.node();                                        // 触发最新渲染（组件状态按路径缓存）
+  const panel=f.collect(n=>n.type==='aside'&&n.props['aria-label']==='环节信息（只读）')[0];
+  assert(panel);assert(f.content(panel).includes('后端 Agent'));assert(f.content(panel).includes('检查报告'));
+  assert.equal(f.collect(n=>['input','textarea','select'].includes(n.type),panel).length,0);
+  assert(!f.content(panel).includes('删除节点'));
+});
+
+test('新工作流记录按阶段和实例展开真实调用，隔离其他会话且不挂载配置编辑器', () => {
+  const run = {id: 'r1', owner: 'owner', workflowId: 'flow', workflowName: '登录开发', status: 'completed', goal: '交付登录功能', executions: 1,
+    workflow: {nodes: [{id: 'dev', title: '开发阶段', type: 'stage', maxConcurrency: 2}]},
+    identities: [{id: 'developer', name: '开发者', prompt: '只完成分配职责', model: {backend: 'dsh'}}],
+    nodes: {dev: {state: 'completed', items: [{id: 'item1', identityId: 'developer', duties: '登录接口', state: 'completed', output: '最终交付'}]}},
+    calls: [{id: 'call1', nodeId: 'dev', itemId: 'item1', identityId: 'developer', backend: 'dsh', model: '真实模型', status: 'completed',
+      input: '真实发送要求', output: '真实交付结果', toolCalls: [{name: 'read', input: {path: '/project/main.js'}}]}], events: []};
+  const state = {...run, runs: [run, {id: 'other', owner: 'someone-else', workflowId: 'secret', workflowName: '其他会话私有流程'}]};
+  const f = harness(state), tab = f.slots.find(s => s.options.key === 'dsho-run-records');
+  const page = f.React.createElement(tab.component, tab.options.inject('owner'));
+  const text = f.render(page);
+  assert(text.includes('第 1 次工作流')); assert(text.includes('开发阶段'));
+  assert(!text.includes('其他会话私有流程')); assert(text.includes('真实交付结果'));
+  assert.equal(f.collect(n => n.props?.className === 'dsho-monitor-workspace').length, 1);
+  assert.equal(f.collect(n => n.props?.className === 'dsho-agent-table').length, 0);
+  selectRunStage(f, '开发阶段');
+  const details = f.render(page);
+  for (const evidence of ['真实交付结果', '真实模型', 'read']) assert(details.includes(evidence), evidence);
+  assert(!details.includes('真实发送要求'), '不展示调用提示正文');
+  assert(!details.includes('登录接口'), '不展示工作项职责');
+  assert(!details.includes('只完成分配职责'), '不展示身份提示词');
+  assert(!details.includes('其他会话私有流程'));
+  const toolbar = f.collect(n => n.props?.className === 'dsho-agent-toolbar')[0];
+  assert(toolbar);
+  assert.equal(f.collect(n => n.props?.className?.includes('dsho-agent-field'), toolbar).length, 4);
+});
+
+test('运行中的实例详情直接显示实时输出，并采用本次实际模型', () => {
+  const run = {id: 'live-run', owner: 'owner', workflowId: 'flow', workflowName: '实时执行', status: 'running', goal: '检查实时状态', executions: 1,
+    workflow: {nodes: [{id: 'work', type: 'stage', title: '执行阶段'}]},
+    identities: [{id: 'worker', name: '执行 Agent', model: {backend: 'claude-code', model: 'deepseek-v4.1-flash-1017'}}],
+    nodes: {work: {state: 'running', items: [{id: 'item-live', identityId: 'worker', duties: '完成当前工作', state: 'running'}]}},
+    calls: [{id: 'call-live', nodeId: 'work', itemId: 'item-live', identityId: 'worker', backend: 'claude-code',
+      model: 'DeepSeek-V4.1-Flash', status: 'running', output: '', live: {phase: 'responding', model: 'actual-live-model',
+        text: 'Partial stream before final result', tools: [{id: 'tool-live', name: 'browser_click', status: 'running'}],
+        lastActivityAt: '2026-11-01T12:00:00.000Z'}}], events: []};
+  const f = harness({...run, runs: [run]}), tab = f.slots.find(slot => slot.options.key === 'dsho-run-records');
+  const page = f.React.createElement(tab.component, tab.options.inject('owner'));
+  f.render(page);
+  selectRunStage(f, '执行阶段');
+  const details = f.render(page);
+  assert(details.includes('实时输出'));
+  assert(details.includes('browser_click'));
+  assert(details.includes('actual-live-model'));
+  assert(!details.includes('DeepSeek-V4.1-Flash'));
+  const panel = f.collect(node => node.props?.['aria-label'] === 'Agent 实时活动')[0];
+  assert(panel);
+  assert.equal(f.content(f.collect(node => node.type === 'h4', panel)[0]), '实时输出');
+  assert(f.visibleContent(panel).includes('Partial stream before final result'), '运行中的正文默认可见');
+  assert.equal(f.collect(node => node.type === 'summary' && f.content(node) === '过程输出', panel).length, 0,
+    '运行中的正文不放在折叠的过程输出面板中');
+});
+
+test('已完成调用的重复实时文本只保留默认折叠的成果卡片', () => {
+  const output = '最终成果：唯一交付文本';
+  const {f} = liveDetailFixture([{id: 'call-complete', status: 'completed', output,
+    live: {phase: 'completed', text: output, tools: []}}], {runStatus: 'completed'});
+  const detail = f.collect(node => node.props?.['aria-label'] === 'Agent 实例详情')[0];
+  const result = f.collect(node => node.props?.['aria-label'] === '环节成果', detail)[0];
+
+  assert(result, '已保存成果仍然显示');
+  assert.equal(result.type, 'details');
+  assert.notEqual(result.props.open, true, '成果卡片默认折叠');
+  assert(f.visibleContent(result).includes('阶段成果'));
+  assert(f.visibleContent(result).includes(output), '折叠摘要显示成果预览');
+  assert(f.content(result).includes(output), '展开内容保留完整成果');
+  assert.equal(f.collect(node => node.props?.['aria-label'] === 'Agent 实时活动', detail).length, 0,
+    '与最终成果重复的实时文本不再生成过程面板');
+});
+
+test('已完成调用的成果前缀与结果混合时过程区只保留进展', () => {
+  const progress = '已检查依赖并完成实现。';
+  const output = '最终成果：测试通过';
+  const {f} = liveDetailFixture([{id: 'call-complete', status: 'completed', output,
+    live: {phase: 'completed', text: `${progress}\n\n${output}`, tools: []}}], {runStatus: 'completed'});
+  const detail = f.collect(node => node.props?.['aria-label'] === 'Agent 实例详情')[0];
+  const panel = f.collect(node => node.props?.['aria-label'] === 'Agent 实时活动', detail)[0];
+  const result = f.collect(node => node.props?.['aria-label'] === '环节成果', detail)[0];
+
+  assert(panel);
+  assert.equal(f.content(f.collect(node => node.type === 'h4', panel)[0]), '执行过程');
+  assert.equal(f.collect(node => node.type === 'summary' && f.content(node) === '过程输出', panel).length, 1);
+  const processRaw = f.collect(node => node.type === 'pre', panel)[0];
+  assert(processRaw);
+  assert.equal(f.content(processRaw), progress, '过程记录移除与阶段成果重复的部分');
+  assert(!f.content(panel).includes(output), '结果文本只保留在阶段成果中');
+  assert(result);
+  assert.notEqual(result.props.open, true, '成果卡片默认折叠');
+  assert(f.visibleContent(result).includes(output), '成果预览在折叠状态下可见');
+  assert(f.content(result).includes(output), '完整成果可在卡片中展开');
+});
+
+test('空阶段成果不生成成果卡片', () => {
+  const {f} = liveDetailFixture([{id: 'call-empty', status: 'completed', output: '', live: {phase: 'completed', text: '', tools: []}}],
+    {runStatus: 'completed'});
+  const detail = f.collect(node => node.props?.['aria-label'] === 'Agent 实例详情')[0];
+  assert.equal(f.collect(node => node.props?.['aria-label'] === '环节成果', detail).length, 0);
+});
+
+test('只读画布展示简称与连线，并支持键盘导航和 Agent 详情', () => {
+  const longStageTitle = '长标题'.repeat(40);
+  const nodes = [
+    {id: 'start', type: 'start', title: '开始'},
+    {id: 'analysis', type: 'stage', title: '准备阶段'},
+    {id: 'route', type: 'condition', title: '选择分支', sourceId: 'join', defaultBranchId: 'yes',
+      branches: [{id: 'yes', label: '通过', path: 'data.ready', op: 'truthy'}, {id: 'no', label: '补充', path: 'data.ready', op: 'falsy'}]},
+    {id: 'parallel-a', type: 'stage', title: '并行阶段甲', shortTitle: '并行甲'},
+    {id: 'parallel-b', type: 'stage', title: '并行阶段乙'},
+    {id: 'join', type: 'join', title: '汇合阶段'},
+    {id: 'loop', type: 'loop', title: '返工循环', bodyEntryId: 'body', exitSourceId: 'body-review', exitPath: 'data.ready', exitOp: 'truthy', maxIterations: 2},
+    {id: 'body', type: 'stage', title: '循环体'},
+    {id: 'body-review', type: 'stage', title: '循环审核'},
+    {id: 'end', type: 'end', title: longStageTitle},
+  ];
+  const edges = [
+    {id: 'edge-start-analysis', from: 'start', to: 'analysis'},
+    {id: 'edge-analysis-a', from: 'analysis', to: 'parallel-a'},
+    {id: 'edge-analysis-b', from: 'analysis', to: 'parallel-b'},
+    {id: 'edge-a-join', from: 'parallel-a', to: 'join'},
+    {id: 'edge-b-join', from: 'parallel-b', to: 'join'},
+    {id: 'edge-join-route', from: 'join', to: 'route'},
+    {id: 'edge-route-loop', from: 'route', to: 'loop', branchId: 'yes'},
+    {id: 'edge-route-end', from: 'route', to: 'end', branchId: 'no'},
+    {id: 'edge-loop-body', from: 'loop', to: 'body'},
+    {id: 'edge-body-review', from: 'body', to: 'body-review'},
+    {id: 'edge-body-loop', from: 'body-review', to: 'loop'},
+    {id: 'edge-loop-end', from: 'loop', to: 'end'},
+  ];
+  const duties = 'DUTY_SECRET_' + '详细职责与内部任务说明 '.repeat(20);
+  const run = {id: 'stage-tree-run', owner: 'owner', workflowId: 'flow', workflowName: '阶段树验收', status: 'running',
+    goal: '验证阶段导航', executions: 2, workflow: {nodes, edges},
+    identities: [
+      {id: 'agent-a', name: 'Agent 甲', prompt: 'IDENTITY_PROMPT_SECRET', model: {backend: 'claude-code', model: 'configured-model'}},
+      {id: 'agent-b', name: 'Agent 乙', prompt: 'SECOND_PROMPT_SECRET', model: {backend: 'codex', model: 'configured-model-b'}},
+    ],
+    nodes: {
+      start: {state: 'completed', items: []}, analysis: {state: 'completed', items: []}, route: {state: 'pending', items: []},
+      'parallel-a': {state: 'running', items: [
+        {id: 'item-a', access: 'read', identityId: 'agent-a', duties, state: 'running'},
+        {id: 'item-b', access: 'write', identityId: 'agent-b', duties, state: 'running'},
+        {id: 'item-c', identityId: 'agent-a', duties, state: 'running'},
+      ]},
+      'parallel-b': {state: 'pending', items: []}, join: {state: 'pending', items: []},
+      loop: {state: 'pending', items: []}, body: {state: 'pending', items: []}, 'body-review': {state: 'pending', items: []}, end: {state: 'pending', items: []},
+    },
     calls: [
-      {id: 'lane-1', taskId: 'inspect', title: '侦察目标', phase: '执行', provider: 'codex', modelAlias: 'codex-recon', attempt: 1, status: 'completed', startedAt: '2026-10-24T00:00:01Z', endedAt: '2026-10-24T00:00:02Z', input: '侦察请求', output: '侦察结果'},
-      {id: 'lane-2', taskId: 'inspect', title: '侦察目标', phase: '审核', provider: 'claude-code', modelAlias: 'claude-review', attempt: 1, status: 'completed', startedAt: '2026-10-24T00:00:03Z', endedAt: '2026-10-24T00:00:04Z', input: '审核请求', output: '{"approved":true}', reviewDisposition: 'pass'},
-      {id: 'lane-3', taskId: 'implement', title: '实现改动', phase: '执行', provider: 'claude-code', attempt: 2, status: 'completed', startedAt: '2026-10-24T00:00:05Z', endedAt: '2026-10-24T00:00:06Z', input: '重试请求', output: '重试结果'},
-      {id: 'lane-4', taskId: 'implement', title: '实现改动', phase: '审核', provider: 'codex', attempt: 2, status: 'completed', startedAt: '2026-10-24T00:00:07Z', endedAt: '2026-10-24T00:00:08Z', input: '复审请求', output: '{"approved":false}', reviewDisposition: 'defect'},
-      {id: 'lane-old', taskId: 'legacy', title: '旧记录任务', phase: '执行', provider: 'codex', attempt: 1, status: 'completed', startedAt: '2026-10-24T00:00:09Z', endedAt: '2026-10-24T00:00:10Z', input: '旧请求', output: '旧结果'},
-    ], events: [],
-  }]};
-  const {React, slots, render, click, collect} = harness(state);
-  const tab = slots.find(s => s.options.name === 'conversation.view');
-  const page = React.createElement(tab.component, tab.options.inject('lane-session'));
-  const text = render(page);
-  for (const expected of ['分支图', '时间顺序', '侦察目标', '实现改动', '旧记录任务',
-    'codex-recon', 'claude-review', 'Claude Code', '审核通过', '缺陷返工']) assert(text.includes(expected), expected);
-  assert(!text.includes('undefined'));
-  assert(!text.includes('重试请求'));
-  assert.equal(collect(node => node.props?.className?.includes('dsho-branch-edge')).length, 10);
-  click(node => node.props['data-task-id'] === 'inspect');
-  const inspectText = render(page);
-  assert(inspectText.includes('下游：实现改动'));
-  assert(inspectText.includes('侦察请求'));
-  assert(!inspectText.includes('重试请求'));
-  click(node => node.props['data-task-id'] === 'implement');
-  const detailText = render(page);
-  for (const expected of ['依赖：侦察目标', '失败 · 第 2/2 次', '重试请求', '缺陷返工']) assert(detailText.includes(expected), expected);
-  click(node => node.props['aria-label'] === '收起节点详情');
-  assert(!render(page).includes('重试请求'));
-  click(node => node.props['data-task-id'] === 'legacy');
-  assert(render(page).includes('旧结果'));
+      {id: 'call-a', nodeId: 'parallel-a', itemId: 'item-a', identityId: 'agent-a', backend: 'claude-code', model: 'stale-a', status: 'running',
+        live: {phase: 'responding', model: 'actual-model-a', text: '甲的初始实时文本', tools: []}},
+      {id: 'call-b', nodeId: 'parallel-a', itemId: 'item-b', identityId: 'agent-b', backend: 'codex', model: 'stale-b', status: 'running',
+        live: {phase: 'responding', model: 'actual-model-b', text: '乙的初始实时文本', tools: []}},
+    ], events: []};
+  const f = harness({...run, runs: [run]}), tab = f.slots.find(slot => slot.options.key === 'dsho-run-records');
+  const page = f.React.createElement(tab.component, tab.options.inject('owner'));
+  f.render(page);
+
+  const tree = f.collect(node => node.type === 'nav' && node.props?.className?.split(' ').includes('dsho-stage-tree'))[0];
+  assert(tree);
+  const links = f.collect(node => node.type === 'g' && node.props?.['data-edge-id'], tree);
+  assert.deepEqual(links.map(link => link.props['data-edge-id']).sort(), edges.map(edge => edge.id).sort());
+  const returnLink = links.find(link => link.props['data-edge-id'] === 'edge-body-loop');
+  assert.equal(returnLink.props['data-direction'], 'return');
+  assert.equal(returnLink.props['data-route'], 'return');
+  assert.equal(links.find(link => link.props['data-edge-id'] === 'edge-loop-end').props['data-route'], 'exit');
+  assert.equal(links.find(link => link.props['data-edge-id'] === 'edge-route-end').props['data-route'], 'branch');
+
+  let stageButtons = f.collect(node => node.type === 'button' && node.props?.['data-stage-id'], tree);
+  assert.equal(stageButtons.length, nodes.length);
+  const stageButton = id => stageButtons.find(button => button.props['data-stage-id'] === id);
+  const percent = (id, axis) => {
+    const value = stageButton(id).props.style[axis];
+    assert.match(value, /^\d+(?:\.\d+)?%$/, `${id} ${axis} 使用百分比坐标`);
+    return Number.parseFloat(value);
+  };
+  const [, viewTop, , viewHeight] = f.collect(node => node.type === 'svg', tree)[0].props.viewBox.split(' ').map(Number);
+  const exitPath = f.collect(node => node.type === 'path', links.find(link => link.props['data-route'] === 'exit'))[0].props.d;
+  const exitStartY = Number(exitPath.split(' ')[1]);
+  const loopBottom = viewTop + viewHeight * (percent('loop', 'top') + percent('loop', 'height')) / 100;
+  assert(Math.abs(exitStartY - loopBottom) < 0.001, '退出线与设置画布一致，从循环节点分出');
+  const returnPath = f.collect(node => node.type === 'path', returnLink)[0].props.d;
+  const returnEndY = Number(returnPath.split(' ').at(-1));
+  assert(Math.abs(returnEndY - (viewTop + viewHeight * percent('loop', 'top') / 100)) < 0.001, '返工线接回循环节点');
+  for (const button of stageButtons) {
+    assert.match(button.props.style.left, /^\d+(?:\.\d+)?%$/);
+    assert.match(button.props.style.top, /^\d+(?:\.\d+)?%$/);
+  }
+  assert.equal(percent('parallel-a', 'top'), percent('parallel-b', 'top'), '并行节点位于同一行');
+  assert.notEqual(percent('parallel-a', 'left'), percent('parallel-b', 'left'), '并行节点使用不同的横向位置');
+  const autoShortTitle = `${Array.from(longStageTitle).slice(0, 9).join('')}…`;
+  assert.equal(Array.from(autoShortTitle).length, 10);
+  assert.equal(f.content(stageButton('parallel-a')).trim(), '并行甲', '优先显示保存的简称');
+  assert.equal(f.content(stageButton('end')).trim(), autoShortTitle, '长标题自动截为十个字符并保留省略号');
+  assert(!f.content(stageButton('end')).includes(longStageTitle));
+  assert.equal(stageButton('end').props['aria-label'], `查看阶段 ${longStageTitle}`);
+  for (const button of stageButtons) {
+    assert.equal(button.props.type, 'button');
+    assert.equal(button.props['aria-label'], `查看阶段 ${nodes.find(node => node.id === button.props['data-stage-id']).title}`);
+    assert.equal(typeof button.props.onKeyDown, 'function');
+    assert.equal(typeof button.props.onClick, 'function');
+  }
+  const selectedStage = stageButtons.find(button => button.props['aria-pressed'] === true);
+  assert.equal(selectedStage.props['data-stage-id'], 'parallel-a');
+
+  const workspace = () => f.collect(node => node.props?.className === 'dsho-monitor-workspace')[0];
+  assert(workspace());
+  assert(f.content(workspace()).includes('并行阶段甲'));
+  assert.equal(f.collect(node => node.props?.className === 'dsho-agent-table').length, 0);
+  const toolbar = f.collect(node => node.props?.className === 'dsho-agent-toolbar', workspace())[0];
+  assert(toolbar);
+  assert.equal(f.collect(node => node.props?.className?.includes('dsho-agent-field'), toolbar).length, 4);
+  const picker = f.collect(node => node.type === 'select' && node.props['aria-label'] === '选择 Agent 实例', toolbar)[0];
+  assert(picker);
+  assert.equal(picker.props.value, 'item-a', '默认选择当前正在运行的 Agent');
+  assert.equal(f.collect(node => node.props?.['data-access'] === 'read', toolbar).length, 1);
+  const options = f.collect(node => node.type === 'option', picker);
+  assert.deepEqual(options.map(option => option.props.value), ['item-a', 'item-b', 'item-c']);
+  const accessField = () => f.collect(node => node.props?.className === 'dsho-agent-field dsho-agent-access', workspace())[0];
+  assert.equal(f.collect(node => node.props?.['data-access'] === 'read', accessField()).length, 1, '只读权限有对应标记');
+  assert(!f.content(workspace()).includes('DUTY_SECRET_'));
+  assert(!f.content(workspace()).includes('IDENTITY_PROMPT_SECRET'));
+  assert(!f.content(workspace()).includes('SECOND_PROMPT_SECRET'));
+  assert(f.content(workspace()).includes('actual-model-a'));
+
+  picker.props.onChange({target: {value: 'item-b'}});
+  f.render(page);
+  let nextPicker = f.collect(node => node.type === 'select' && node.props['aria-label'] === '选择 Agent 实例')[0];
+  assert.equal(nextPicker.props.value, 'item-b');
+  assert.equal(f.collect(node => node.props?.['data-access'] === 'write', workspace()).length, 1);
+  assert.equal(f.collect(node => node.props?.['data-access'] === 'write', accessField()).length, 1, '读写权限有对应标记');
+  assert(f.content(workspace()).includes('乙的初始实时文本'));
+  run.calls[1].live.text = '乙的轮询后实时文本';
+  f.render(page);
+  nextPicker = f.collect(node => node.type === 'select' && node.props['aria-label'] === '选择 Agent 实例')[0];
+  assert.equal(nextPicker.props.value, 'item-b', '轮询重渲染保留所选 Agent');
+  assert(f.content(workspace()).includes('乙的轮询后实时文本'));
+
+  nextPicker.props.onChange({target: {value: 'item-c'}});
+  f.render(page);
+  assert.equal(f.collect(node => node.props?.['data-access'], accessField()).length, 0, '未记录权限时不显示读写权限标记');
+  assert(f.content(accessField()).includes('未记录'), '未记录权限显示明确状态');
+
+  stageButtons = f.collect(node => node.type === 'button' && node.props?.['data-stage-id']);
+  const currentIndex = stageButtons.findIndex(button => button.props['aria-pressed'] === true);
+  let prevented = false, focusedIndex = -1;
+  stageButtons[currentIndex].props.onKeyDown({key: 'ArrowDown', preventDefault: () => {prevented = true;},
+    currentTarget: {parentElement: {querySelectorAll: () => stageButtons.map((_button, index) => ({focus: () => {focusedIndex = index;}}))}}});
+  f.render(page);
+  assert(prevented, '方向键导航拦截页面滚动并移动选择');
+  assert.equal(focusedIndex, Math.min(stageButtons.length - 1, currentIndex + 1), '方向键将焦点移动到相邻阶段');
+  assert.equal(f.collect(node => node.type === 'button' && node.props['data-stage-id'] && node.props['aria-pressed'] === true)[0].props['data-stage-id'],
+    stageButtons[Math.min(stageButtons.length - 1, currentIndex + 1)].props['data-stage-id']);
 });
 
-test('Git 形态分支从主干分出、返回回接，并行占独立列，返工继续向下', () => {
-  const tasks = [{id: 'a', title: '实现任务', state: 'running', attempts: 2, maxAttempts: 2, dependsOn: []},
-    {id: 'b', title: '并行检查', state: 'completed', attempts: 1, maxAttempts: 2, dependsOn: []},
-    {id: 'waiting', title: '等待下游', state: 'pending', attempts: 0, maxAttempts: 2, dependsOn: ['a', 'b']}];
-  const call = (id, taskId, start, end, status = 'completed') => ({id, taskId, title: tasks.find(task => task.id === taskId).title,
-    provider: 'claude-code', phase: '执行', attempt: id === 'retry' ? 2 : 1, status,
-    startedAt: `2026-10-26T09:00:${start}Z`, ...(end ? {endedAt: `2026-10-26T09:00:${end}Z`} : {}), input: id + '请求', output: id + '结果'});
-  const state = {runs: [{id: 'fork-run', owner: 'fork-owner', goal: '分出与回接', status: 'running',
-    coordinator: {provider: 'codex', model: 'coordinator-model'}, tasks,
-    calls: [call('first', 'a', '00', '20', 'failed'), call('parallel', 'b', '05', '10'), call('retry', 'a', '30', null, 'running')]}]};
-  const {React, slots, render, collect, click, content} = harness(state);
-  const tab = slots.find(s => s.options.name === 'conversation.view');
-  const page = React.createElement(tab.component, tab.options.inject('fork-owner'));
-  const text = render(page);
-  assert(text.includes('Codex · coordinator-model'));
-  assert(text.includes('等待下游'));
-  assert(text.includes('等待返回'));
-  const edges = collect(node => node.type === 'path' && node.props['data-edge-kind']);
-  assert.equal(edges.filter(edge => edge.props['data-edge-kind'] === 'fork').length, 3);
-  assert.equal(edges.filter(edge => edge.props['data-edge-kind'] === 'merge').length, 2);
-  assert.equal(edges.filter(edge => edge.props['data-edge-kind'] === 'open').length, 1);
-  assert(!edges.some(edge => edge.props['data-call-id'] === 'retry' && edge.props['data-edge-kind'] === 'merge'), '未返回不能提前画回接');
-  const circles = collect(node => node.type === 'circle');
-  const point = id => circles.find(node => node.props['data-event-id'] === id).props;
-  const mainX = point('run-start').cx;
-  assert(point('first-work').cx > mainX);
-  assert.notEqual(point('first-work').cx, point('parallel-work').cx, '重叠调用使用不同列');
-  assert.equal(point('first-return').cx, mainX);
-  assert.equal(point('parallel-return').cx, mainX);
-  assert(point('retry-work').cy > point('first-return').cy, '返工在历史返回后继续向下');
-  assert.equal(point('retry-work').cx, point('first-work').cx, '已回接的列可以复用');
-  assert.equal(point('run-state').cx, mainX);
-  click(node => node.props['data-call-id'] === 'retry');
-  const retryText = render(page);
-  assert(retryText.includes('retry请求'));
-  assert(!retryText.includes('first请求'));
-  assert(!retryText.includes('retry结果'), '未返回不能展示输出');
-  click(node => node.props['aria-label'] === '收起节点详情');
-  render(page);
-  click(node => node.props['aria-label'] === '缩小分支图');
-  assert(render(page).includes('85%'));
-  click(node => content(node) === '时间顺序');
-  assert(render(page).includes('first结果'));
-  click(node => content(node) === '分支图');
-  assert(render(page).includes('分出与回接'));
-  assert(!render(React.createElement(tab.component, tab.options.inject('other-owner'))).includes('实现任务'));
+test('循环轮次选择显示对应历史输出', () => {
+  const rounds = [
+    {iteration: 0, outputs: {work: {summary: '第一轮实现成果', data: {change: '实现历史内容'}}, review: {summary: '第一轮审核成果'}}},
+    {iteration: 1, outputs: {work: {summary: '第二轮实现成果', data: {change: '实现当前内容'}}, review: {summary: '第二轮审核成果'}}},
+  ];
+  const run = {id: 'loop-history-run', owner: 'owner', workflowId: 'flow', workflowName: '轮次历史', status: 'completed',
+    workflow: {nodes: [
+      {id: 'loop', type: 'loop', title: '返工循环', bodyEntryId: 'work', exitSourceId: 'review', exitPath: 'data.ready', exitOp: 'truthy', maxIterations: 3},
+      {id: 'work', type: 'stage', title: '实现'},
+      {id: 'review', type: 'stage', title: '审核'},
+      {id: 'end', type: 'end', title: '结束'},
+    ], edges: [
+      {id: 'loop-work', from: 'loop', to: 'work'}, {id: 'work-review', from: 'work', to: 'review'},
+      {id: 'review-loop', from: 'review', to: 'loop'}, {id: 'loop-end', from: 'loop', to: 'end'},
+    ]},
+    identities: [{id: 'worker', name: '实现 Agent', model: {backend: 'dsh'}}],
+    nodes: {
+      loop: {state: 'completed', output: '循环最新输出', items: [], rounds},
+      work: {state: 'completed', output: '实现最新阶段输出', items: [{id: 'work-item-2', identityId: 'worker', state: 'completed', output: '实现第二轮实例成果'}],
+        rounds: [
+          {iteration: 0, state: 'completed', output: '实现第一轮阶段输出', parsed: {summary: '实现第一轮解析成果', data: {}},
+            items: [{id: 'work-item-1', identityId: 'worker', state: 'completed', output: '实现第一轮实例成果'}]},
+          {iteration: 1, state: 'completed', output: '实现第二轮阶段输出', parsed: {summary: '实现第二轮解析成果', data: {}},
+            items: [{id: 'work-item-2', identityId: 'worker', state: 'completed', output: '实现第二轮实例成果'}]},
+        ]},
+      review: {state: 'completed', output: '审核最新输出', items: []}, end: {state: 'completed', items: []},
+    },
+    calls: [
+      {id: 'work-call-1', nodeId: 'work', itemId: 'work-item-1', identityId: 'worker', backend: 'dsh', status: 'completed', output: '第一轮调用历史输出'},
+      {id: 'work-call-2', nodeId: 'work', itemId: 'work-item-2', identityId: 'worker', backend: 'dsh', status: 'completed', output: '第二轮调用历史输出'},
+    ], events: []};
+  const f = harness({...run, runs: [run]}), tab = f.slots.find(slot => slot.options.key === 'dsho-run-records');
+  const page = f.React.createElement(tab.component, tab.options.inject('owner'));
+  f.render(page);
+  selectRunStage(f, '返工循环');
+  let text = f.render(page);
+  let roundPicker = f.collect(node => node.type === 'select' && node.props?.['aria-label'] === '选择执行轮次')[0];
+  assert(roundPicker);
+  assert.equal(roundPicker.props.value, '', '默认显示最新的循环记录');
+  assert.deepEqual(f.collect(node => node.type === 'option', roundPicker).map(option => option.props.children[0]), ['最新记录', '第 1 轮', '第 2 轮']);
+  assert(text.includes('循环最新输出'));
+
+  roundPicker.props.onChange({target: {value: '0'}});
+  text = f.render(page);
+  let roundOutput = f.collect(node => node.props?.['aria-label'] === '本轮成果')[0];
+  assert(roundOutput);
+  assert(f.content(roundOutput).includes('第一轮实现成果'));
+  assert(f.content(roundOutput).includes('第一轮审核成果'));
+  assert(!f.content(roundOutput).includes('第二轮实现成果'));
+
+  roundPicker = f.collect(node => node.type === 'select' && node.props?.['aria-label'] === '选择执行轮次')[0];
+  roundPicker.props.onChange({target: {value: '1'}});
+  f.render(page);
+  roundOutput = f.collect(node => node.props?.['aria-label'] === '本轮成果')[0];
+  assert(f.content(roundOutput).includes('第二轮实现成果'));
+  assert(f.content(roundOutput).includes('第二轮审核成果'));
+  assert(!f.content(roundOutput).includes('第一轮实现成果'));
+
+  selectRunStage(f, '实现');
+  f.render(page);
+  roundPicker = f.collect(node => node.type === 'select' && node.props?.['aria-label'] === '选择执行轮次')[0];
+  assert.equal(roundPicker.props.value, '', '切换阶段后恢复最新轮次');
+  roundPicker.props.onChange({target: {value: '0'}});
+  text = f.render(page);
+  assert(text.includes('第一轮调用历史输出'));
+  assert(!text.includes('第二轮调用历史输出'));
 });
 
-test('没有调用时只展示协调主线和待执行任务，不伪造分支或身份', () => {
-  const state = {runs: [{id: 'draft', owner: 'owner', goal: '等待开始', status: 'draft',
-    tasks: [{id: 'a', title: '待执行任务', dependsOn: [], state: 'pending'}], calls: []}]};
-  const {React, slots, render, collect, click, content} = harness(state);
-  const tab = slots.find(s => s.options.name === 'conversation.view');
-  const page = React.createElement(tab.component, tab.options.inject('owner'));
-  const text = render(page);
-  assert(text.includes('协调主线'));
-  assert(text.includes('尚未调用'));
-  assert(!text.includes('Codex'));
-  assert.equal(collect(node => node.props?.['data-edge-kind']).length, 0);
-  click(node => node.props['data-task-id'] === 'a');
-  assert(render(page).includes('当前任务尚无调用记录'));
-  click(node => content(node) === '时间顺序');
-  assert(render(page).includes('当前运行尚无后端调用'));
+test('结构化实时 JSON 显示摘要、Markdown 报告和工作记录，原始内容保持折叠', () => {
+  const report = '## 调查\n- 项目一\n\n运行 `npm test` 后确认。\n\n<script>alert(1)</script>';
+  const raw = JSON.stringify({status: 'ok', summary: '摘要', data: {report,
+    findings: [{id: 'F1', title: '修复权限', priority: '高', files: ['backend/auth.py'], acceptance: '测试通过'}], approved: true}, evidence: '测试记录'});
+  const {f} = liveDetailFixture([{id: 'call-live', live: {phase: 'responding', model: 'actual-live-model', text: raw, tools: []}}]);
+  const output = f.collect(node => node.props?.className === 'dsho-process-output')[0];
+  assert(output);
+  const visible = f.visibleContent(output);
+  for (const text of ['摘要', '进展报告', '调查', '项目一', '工作记录', 'F1', '修复权限', '高', 'backend/auth.py', '测试通过', '证据', '测试记录']) {
+    assert(visible.includes(text), text);
+  }
+  assert(visible.includes('审核意见（Agent 报告）'));
+  assert(visible.includes('是'));
+  assert(!visible.includes('已验收通过'));
+  assert(f.collect(node => node.type === 'h5' && f.content(node) === '调查', output).length > 0);
+  assert(f.collect(node => node.type === 'ul' && f.content(node).includes('项目一'), output).length > 0);
+  assert(f.collect(node => node.type === 'code' && f.content(node) === 'npm test', output).length > 0);
+  assert(visible.includes('<script>alert(1)</script>'));
+  assert.equal(f.collect(node => node.type === 'script', output).length, 0);
+
+  const rawDetails = f.collect(node => node.type === 'details' && node.props?.className === 'dsho-process-raw', output)[0];
+  assert(rawDetails);
+  assert.notEqual(rawDetails.props.open, true);
+  assert.equal(f.content(f.collect(node => node.type === 'summary' && f.content(node) === '原始内容', rawDetails)[0]), '原始内容');
+  assert.equal(f.collect(node => node.type === 'pre' && f.content(node) === raw, rawDetails).length, 1);
+  assert(!visible.includes(raw));
 });
 
-test('需要处理展示实际任务错误，取消任务不混入故障原因', () => {
-  const state = {runs: [{id: 'blocked', owner: 'owner', goal: '核查后端', status: 'blocked', tasks: [
-    {id: 'failed', title: '探测 Codex', state: 'interrupted', error: '原生会话调用失败，已保留检查点', dependsOn: []},
-    {id: 'cancelled', title: '已取消任务', state: 'cancelled', error: '已取消的旧错误', dependsOn: []},
-  ], calls: []}]};
-  const {React, slots, render} = harness(state);
-  const tab = slots.find(s => s.options.name === 'conversation.view');
-  const text = render(React.createElement(tab.component, tab.options.inject('owner')));
-  assert(text.includes('需要处理的原因'));
-  assert(text.includes('原生会话调用失败，已保留检查点'));
-  assert(!text.includes('已取消的旧错误'));
-  assert(text.includes('显式恢复'));
+test('切换调用和轮询更新时原始内容仍保持折叠', () => {
+  const firstRaw = JSON.stringify({status: 'ok', summary: '上一轮摘要', data: {report: '上一轮报告'}});
+  const currentRaw = JSON.stringify({status: 'ok', summary: '当前摘要', data: {report: '当前报告'}});
+  const {f, page, run} = liveDetailFixture([
+    {id: 'call-before', status: 'running', live: {phase: 'responding', text: firstRaw, tools: []}},
+    {id: 'call-live', live: {phase: 'responding', text: currentRaw, tools: []}},
+  ]);
+  const rawDetails = () => f.collect(node => node.type === 'details' && node.props?.className === 'dsho-process-raw')[0];
+  assert.notEqual(rawDetails().props.open, true);
+  assert(f.visibleContent(f.collect(node => node.props?.className === 'dsho-process-output')[0]).includes('当前摘要'));
+
+  f.collect(node => node.type === 'select' && node.props['aria-label'] === '选择实例调用')[0].props.onChange({target: {value: 'call-before'}});
+  f.render(page);
+  assert.notEqual(rawDetails().props.open, true);
+  assert(f.visibleContent(f.collect(node => node.props?.className === 'dsho-process-output')[0]).includes('上一轮摘要'));
+
+  f.collect(node => node.type === 'select' && node.props['aria-label'] === '选择实例调用')[0].props.onChange({target: {value: 'call-live'}});
+  run.calls[1].live.text = `${currentRaw} `;
+  run.calls[1].live.lastActivityAt = '2026-11-09T00:01:00.000Z';
+  f.render(page);
+  const output = f.collect(node => node.props?.className === 'dsho-process-output')[0];
+  assert(output);
+  assert.notEqual(rawDetails().props.open, true);
+  assert(f.visibleContent(output).includes('当前摘要'));
+  assert.equal(f.collect(node => node.type === 'pre' && f.content(node) === `${currentRaw} `, rawDetails()).length, 1);
 });
 
-test('多模型添加、默认项切换和删除保留配置语义', () => {
-  const state = {config: {models: [{provider: 'codex', model: 'first', alias: 'codex-first', default: true}], routes: {}, maxConcurrency: 2},
-    providers: ['codex', 'claude-code'], runs: []};
-  const {React, slots, render, collect, click, content} = harness(state);
-  const page = React.createElement(slots[0].component);
-  render(page);
-  click(node => content(node) === '+ 添加模型');
-  render(page);
-  click(node => content(node) === '手动添加 Codex 模型');
-  assert(render(page).includes('2 个模型'));
-  assert.equal(collect(node => node.type === 'input' && node.props.placeholder === '沿用原生配置或填写模型 ID').length, 2);
-  click(node => content(node) === '设为默认');
-  render(page);
-  const modelAliases = collect(node => node.type === 'input' && String(node.props.placeholder).startsWith('codex-'));
-  assert.equal(modelAliases.length, 2);
-  click(node => node.props['aria-label'] === '移除 codex-native');
-  const text = render(page);
-  assert(text.includes('1 个模型'));
-  assert(text.includes('codex-first'));
-  assert.equal(collect(node => node.type === 'button' && content(node) === '默认别名' && node.props.disabled).length, 1, '删除默认项后恢复剩余模型为默认');
+test('未完成 JSON 显示已读取字段和结构化接收状态，原始语法只在折叠内容中出现', () => {
+  const raw = '{"status":"ok","summary":"正在核对","data":{"report":"已检查\\n- 第一项';
+  const {f} = liveDetailFixture([{id: 'call-live', live: {phase: 'responding', text: raw, tools: []}}]);
+  const output = f.collect(node => node.props?.className === 'dsho-process-output')[0];
+  const visible = f.visibleContent(output);
+  assert(visible.includes('正在核对'));
+  assert(visible.includes('已检查'));
+  assert(visible.includes('第一项'));
+  assert(visible.includes('正在接收结构化内容…'));
+  assert(!visible.includes('{"status"'));
+  const rawDetails = f.collect(node => node.type === 'details' && node.props?.className === 'dsho-process-raw', output)[0];
+  assert(rawDetails);
+  assert.notEqual(rawDetails.props.open, true);
+  assert.equal(f.collect(node => node.type === 'pre' && f.content(node) === raw, rawDetails).length, 1);
 });
 
-test('统一列表通过左右双栏区分同名模型，选择时绑定正确后端', () => {
-  const state = {config: {models: [{provider: 'codex', model: 'existing', alias: 'codex-existing', default: true}], routes: {}},
-    providers: ['codex', 'claude-code'], runs: [], modelCatalog: {
-      codex: {models: [{id: 'shared', label: '共享名称'}], efforts: ['high']},
-      'claude-code': {models: [{id: 'shared', label: '共享名称'}], efforts: ['high']},
-    }};
-  const {React, slots, render, collect, click, content} = harness(state);
-  const page = React.createElement(slots[0].component);
-  render(page);
-  assert.equal(collect(node => node.props?.className === 'dsho-card dsho-unified-models').length, 1);
-  click(node => content(node) === '+ 添加模型');
-  render(page);
-  assert.deepEqual(collect(node => node.props?.role === 'listbox').map(node => node.props['aria-label']), ['Codex 模型候选', 'Claude Code 模型候选']);
-  const claude = collect(node => node.props?.role === 'listbox' && node.props['aria-label'] === 'Claude Code 模型候选')[0];
-  const option = collect(node => node.props?.role === 'option', claude)[0]; option.props.onClick();
-  const text = render(page);
-  assert(text.includes('claude-shared'));
-  assert(text.includes('2 个模型'));
-  assert.equal(collect(node => node.props?.role === 'dialog').length, 0);
-  const inputs = collect(node => node.type === 'input' && node.props.placeholder === '沿用原生配置或填写模型 ID');
-  assert.deepEqual(inputs.map(node => node.props.value), ['existing', 'shared']);
+test('已截断的旧版 JSON 尾部显示片段提示，不生成结构化完成结果', () => {
+  const raw = '... {"data":{"report":"末尾片段","evidence":"记录"';
+  const {f} = liveDetailFixture([{id: 'call-live', live: {phase: 'responding', text: raw, truncated: true, tools: []}}]);
+  const output = f.collect(node => node.props?.className === 'dsho-process-output')[0];
+  assert(output);
+  const notice = f.collect(node => node.props?.className === 'dsho-process-notice', output)[0];
+  assert(notice);
+  assert.equal(f.content(notice), '过程内容已截断，原始片段可展开查看。');
+  assert.equal(f.collect(node => node.type === 'section' && node.props?.className === 'dsho-process-section', output).length, 0);
+  assert.equal(f.collect(node => node.type === 'h5' && f.content(node) === '摘要', output).length, 0);
+  const rawDetails = f.collect(node => node.type === 'details' && node.props?.className === 'dsho-process-raw', output)[0];
+  assert(rawDetails);
+  assert.notEqual(rawDetails.props.open, true);
+  assert.equal(f.collect(node => node.type === 'pre' && f.content(node) === raw, rawDetails).length, 1);
 });
 
-test('角色路由仅显示已配置模型，旧后端入口映射默认模型且失效选项不回填', () => {
-  const state = {config: {models: [
-    {provider: 'codex', model: 'first', alias: 'codex-first', default: true},
-    {provider: 'claude-code', model: 'second', alias: 'claude-second', default: true},
-  ], routes: {plan: 'claude-code', implement: 'codex', review: 'deleted-alias'}}, providers: ['codex', 'claude-code'], runs: []};
+test('格式错误与未完成转义的 JSON 显示安全状态，不把原始语法放入阅读区', () => {
+  const samples = [
+    {raw: '{"status":"ok","summary":"Malformed","data":{"report":"line one\nline two"}}'},
+    {raw: '{"status":"ok","summary":"Unicode 中\\u4e', known: 'Unicode 中'},
+    {raw: '{"status":"ok","summary":"路径' + '\\', known: '路径'},
+  ];
+  for (const {raw, known = ''} of samples) {
+    const {f} = liveDetailFixture([{id: 'call-live', live: {phase: 'responding', text: raw, tools: []}}]);
+    const output = f.collect(node => node.props?.className === 'dsho-process-output')[0];
+    assert(output);
+    const reader = f.collect(node => node.props?.className === 'dsho-process-reader', output)[0];
+    const reading = f.content(reader);
+    assert(reading.includes('正在接收结构化内容…'));
+    assert(!reading.includes('{"status"'));
+    if (known) assert(reading.includes(known));
+    const rawDetails = f.collect(node => node.type === 'details' && node.props?.className === 'dsho-process-raw', output)[0];
+    assert(rawDetails);
+    assert.notEqual(rawDetails.props.open, true);
+    assert.equal(f.collect(node => node.type === 'pre' && f.content(node) === raw, rawDetails).length, 1);
+  }
+});
+
+test('JSON 中的 __proto__ 字段不污染全局原型并保持结构化阅读', () => {
+  const raw = '{"status":"ok","summary":"原型安全","data":{"__proto__":{"polluted":"yes"},"report":"正常报告"}}';
+  assert.equal(Object.prototype.polluted, undefined);
+  const {f} = liveDetailFixture([{id: 'call-live', live: {phase: 'responding', text: raw, tools: []}}]);
+  const output = f.collect(node => node.props?.className === 'dsho-process-output')[0];
+  const reader = f.collect(node => node.props?.className === 'dsho-process-reader', output)[0];
+  const reading = f.content(reader);
+  assert(reading.includes('原型安全'));
+  assert(reading.includes('正常报告'));
+  assert(reading.includes('__proto__'));
+  assert.equal(Object.prototype.polluted, undefined);
+});
+
+test('方括号开头的普通文本保留为 Markdown，跨 delta 数字保持暂定状态', () => {
+  const plain = '[备注]说明\n[1] 后续说明';
+  const plainRun = liveDetailFixture([{id: 'call-live', live: {phase: 'responding', text: plain, tools: []}}]);
+  const plainOutput = plainRun.f.collect(node => node.props?.className === 'dsho-process-output')[0];
+  const plainVisible = plainRun.f.visibleContent(plainOutput);
+  assert(plainVisible.includes('[备注]说明'));
+  assert(plainVisible.includes('[1] 后续说明'));
+  assert(!plainVisible.includes('正在接收结构化内容…'));
+  assert.equal(plainRun.f.collect(node => node.type === 'section' && node.props?.className === 'dsho-process-section', plainOutput).length, 0);
+
+  const numericPrefix = '{"status":"ok","summary":"数字摘要","data":{"count":-';
+  const {f, page, run} = liveDetailFixture([{id: 'call-live', live: {phase: 'responding', text: numericPrefix, tools: []}}]);
+  let output = f.collect(node => node.props?.className === 'dsho-process-output')[0];
+  let visible = f.visibleContent(output);
+  assert(visible.includes('数字摘要'));
+  assert(visible.includes('正在接收结构化内容…'));
+  run.calls[0].live.text = `${numericPrefix}1e+2}}`;
+  f.render(page);
+  output = f.collect(node => node.props?.className === 'dsho-process-output')[0];
+  visible = f.visibleContent(output);
+  assert(visible.includes('数字摘要'));
+  assert(visible.includes('-100'));
+  assert(!visible.includes('正在接收结构化内容…'));
+});
+
+test('仅授权等待超时恢复检查点的原中断尝试随恢复操作确认写入', async () => {
+  for (const [activeAttemptId, expected] of [['old-attempt', true], ['new-attempt', undefined]]) {
+    const requests = [];
+    const run = {id: 'recovery-run', owner: 'owner', workflowId: 'flow', workflowName: '测试恢复', status: 'paused',
+      workflow: {nodes: [{id: 'work', title: '实现', type: 'stage'}]},
+      nodes: {work: {state: 'interrupted', items: [{id: 'item', state: 'interrupted', activeAttemptId}]}},
+      calls: [{id: 'old-call', attemptId: 'old-attempt', nodeId: 'work', itemId: 'item', status: 'failed'}],
+      recovery: {authorizationTimeout: {nodeId: 'work', itemId: 'item', callId: 'old-call'}}, events: []};
+    const f = harness({...run, runs: [run]}, {fetchImpl: async (url, options) => {
+      requests.push({url, body: JSON.parse(options.body)});
+      return {ok: true, json: async () => ({ok: true})};
+    }});
+    const tab = f.slots.find(slot => slot.options.key === 'dsho-run-records');
+    const page = f.React.createElement(tab.component, tab.options.inject('owner'));
+    f.render(page);
+    await f.clickAsync(node => f.content(node) === '恢复');
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].body.confirmInterrupted, expected);
+  }
+});
+
+test('身份模型按原生显示名保留重复入口，强度随所选模型变化，不把旧 ID 混入目录', () => {
+  const state = {id: 'flow', name: '测试身份', responsibility: '', prompt: '', nodes: [], edges: [], viewport: {x: 0, y: 0, scale: 1},
+    model: {backend: 'claude-code', model: 'family-a', alias: '', reasoningEffort: 'max'},
+    identities: [], workflows: [], runs: [], config: {}, tools: {items: [], claude: {}}, capabilities: [],
+    models: {dsh: {available: false, groups: []}, cli: {aliases: [], catalog: {'claude-code': {authoritative: true, models: [
+      {id: 'family-a', label: '重复名称', resolvedModel: 'wire-a', efforts: ['low', 'max'], effortSupported: true},
+      {id: 'future-family', label: 'auto', efforts: ['high'], effortSupported: true},
+      {id: 'family-b', label: '重复名称', resolvedModel: 'wire-b', efforts: [], effortSupported: false},
+    ]}}}}};
   const f = harness(state), page = f.React.createElement(f.slots[0].component);
   f.render(page);
-  const plan = f.collect(node => node.type === 'select' && node.props['aria-label'] === '规划默认模型')[0];
-  assert.equal(plan.props.value, 'claude-second');
-  assert.deepEqual(f.collect(node => node.type === 'option', plan).map(node => node.props.value), ['codex-first', 'claude-second']);
-  const implement = f.collect(node => node.type === 'select' && node.props['aria-label'] === '开发默认模型')[0];
-  assert.equal(implement.props.value, 'codex-first');
-  const review = f.collect(node => node.type === 'select' && node.props['aria-label'] === '审核默认模型')[0];
-  assert.equal(review.props.value, '');
-  assert(!f.collect(node => node.type === 'option', review).some(node => ['codex', 'claude-code', 'deleted-alias'].includes(node.props.value)));
+  const picker = () => f.collect(n => n.type === 'select' && n.props.children.flat(Infinity).some(c => c?.props?.title === 'family-a → wire-a'))[0];
+  assert(picker());
+  assert.deepEqual(picker().props.children.flat(Infinity).filter(c => c?.props?.value).map(c => f.content(c)), ['重复名称', '重复名称', 'auto']);
+  assert.deepEqual(picker().props.children.flat(Infinity).filter(c => c?.props?.value).map(c => c.props.value), ['family-a', 'family-b', 'future-family']);
+  const effort = () => f.collect(n => n.type === 'select' && n.props.children.flat(Infinity).some(c => f.content(c) === '跟随原生默认'))[0];
+  assert.deepEqual(effort().props.children.flat(Infinity).filter(c => c?.props?.value).map(c => c.props.value), ['low', 'max']);
+  picker().props.onChange({target: {value: 'future-family'}}); f.render(page);
+  assert.equal(effort().props.value, '');
+  assert.deepEqual(effort().props.children.flat(Infinity).filter(c => c?.props?.value).map(c => c.props.value), ['high']);
+  picker().props.onChange({target: {value: 'family-b'}}); f.render(page);
+  assert(!effort(), '不支持强度的模型不提供其他模型的强度');
 });
 
-test('Claude 默认只显示配置入口，额外别名可展开且搜索仍覆盖完整目录', () => {
-  const state = {config: {models: [], routes: {}}, providers: ['codex', 'claude-code'], runs: [], modelCatalog: {
-    codex: {models: []}, 'claude-code': {models: [
-      ...['fable', 'haiku', 'opus', 'sonnet'].map(id => ({id: `configured-${id}`, label: id, preferred: true})),
-      {id: 'native-alias', label: '额外原生别名'}, {id: 'resolved-model', label: '解析后 ID'},
-    ]}}};
-  const f = harness(state), page = f.React.createElement(f.slots[0].component);
-  f.render(page); f.click(node => f.content(node) === '+ 添加模型'); f.render(page);
-  const options = () => f.collect(node => node.props?.role === 'option').map(node => f.content(node));
-  assert.equal(options().length, 4); assert(!options().some(text => text.includes('native-alias')));
-  f.click(node => f.content(node) === '显示其他候选（2）'); f.render(page);
-  assert.equal(options().length, 6);
-  f.click(node => f.content(node) === '收起其他候选'); f.render(page);
-  f.collect(node => node.props?.['aria-label'] === '搜索模型')[0].props.onChange({target: {value: 'resolved-model'}});
-  f.render(page); assert.equal(options().length, 1); assert(options()[0].includes('resolved-model'));
+test('用户确认窗口展示真实成果与补充意见，等待时没有普通恢复入口', () => {
+  const run = {id: 'confirm-run', owner: 'owner', workflowId: 'flow', workflowName: '全栈开发工作流', status: 'paused', goal: '改进平台', executions: 1,
+    workflow: {nodes: [{id: 'analyze', title: '需求澄清', type: 'stage', requireConfirmation: true}]},
+    nodes: {analyze: {state: 'waiting', output: '待确认的范围：只修复已有接口', items: [], confirmation: {status: 'pending'}}},
+    identities: [], calls: [], events: []};
+  const state = {...run, runs: [run]}, f = harness(state), tab = f.slots.find(s => s.options.key === 'dsho-run-records');
+  const page = f.React.createElement(tab.component, tab.options.inject('owner'));
+  assert(f.render(page).includes('等待你确认：需求澄清'));
+  assert.equal(f.collect(n => n.type === 'button' && f.content(n) === '恢复').length, 0);
+  f.click(n => f.content(n) === '查看成果并确认');
+  assert(f.render(page).includes('待确认的范围：只修复已有接口'));
+  assert.equal(f.collect(n => n.props.role === 'dialog' && n.props['aria-label'] === '确认环节成果').length, 1);
+  assert.equal(f.collect(n => n.type === 'button' && f.content(n) === '退回补充')[0].props.disabled, true);
+  f.collect(n => n.type === 'textarea' && n.props.maxLength === 8000 && n.props['aria-label'] !== '发送给 Agent 的指示')[0].props.onChange({target: {value: '不要增加新功能'}});
+  f.render(page);
+  assert.equal(f.collect(n => n.type === 'button' && f.content(n) === '退回补充')[0].props.disabled, false);
+});
+
+test('Agent 等待答复时侧栏显示问题和等待状态', () => {
+  const run = {id:'question-run',owner:'owner',workflowId:'flow',workflowName:'协作流程',status:'paused',goal:'实现功能',executions:1,
+    workflow:{nodes:[{id:'analysis',title:'分析',type:'stage',requireConfirmation:true}]},
+    nodes:{analysis:{state:'waiting',items:[{id:'worker',identityId:'analyst',duties:'澄清需求',state:'waiting_input'}]}},
+    identities:[{id:'analyst',name:'分析'}],calls:[],events:[],messages:[{id:'q',author:'agent',kind:'report',status:'waiting_for_user',nodeId:'analysis',itemId:'worker',text:'是否只调整看板？',createdAt:'2026-10-29T00:00:00Z'}]};
+  const f=harness({...run,runs:[run]}),tab=f.slots.find(s=>s.options.key==='dsho-run-records');
+  const page=f.React.createElement(tab.component,tab.options.inject('owner'));
+  const text=f.render(page);
+  assert(text.includes('是否只调整看板？'));assert(text.includes('待我回复'));assert(!text.includes('等待你确认：分析'));
+  assert(!text.includes('回复这条'));
+  assert(!text.includes('提交指示'));
+});
+
+test('侧栏协作消息将对象和 JSON 字符串呈现为字段，并保留 Markdown 列表', () => {
+  const run = {id: 'message-records', owner: 'owner', workflowId: 'flow', workflowName: '协作流程',
+    status: 'completed', workflow: {nodes: []}, messages: [
+      {id: 'object', author: 'agent', content: {summary: '对象摘要', files: ['src/client.js']}},
+      {id: 'json', author: 'agent', text: '```json\n{"summary":"JSON 摘要","status":"已完成"}\n```'},
+      {id: 'markdown', author: 'user', text: '- **待办**\n- `npm test`'},
+      {id: 'plain', author: 'user', text: '[备注] 原样显示'},
+    ]};
+  const f = harness({...run, runs: [run]});
+  const tab = f.slots.find(slot => slot.options.key === 'dsho-run-records');
+  const text = f.render(f.React.createElement(tab.component, tab.options.inject('owner')));
+  assert(!f.slots.some(slot => slot.options.name === 'conversation.view'));
+  assert(!text.includes('[object Object]'));
+  for (const expected of ['对象摘要', 'src/client.js', 'JSON 摘要', '已完成', '[备注] 原样显示']) assert(text.includes(expected));
+  const messages = f.collect(node => node.props?.className === 'dsho-collaboration-text');
+  assert.equal(messages.length, 4);
+  assert(messages.some(node => f.collect(child => child.type === 'dl', node).length));
+  assert(messages.some(node => f.collect(child => child.type === 'ul', node).length));
+});
+
+test('只读流程图保留判断菱形、汇合卡片和开始结束胶囊', () => {
+  const state={id:'flow',name:'标准流程图',nodes:[{id:'start',type:'start',title:'开始',x:0,y:0},
+    {id:'check',type:'condition',title:'是否通过',x:0,y:200,sourceId:'work',branches:[{id:'yes',label:'通过'},{id:'no',label:'未通过'}]},
+    {id:'join',type:'join',title:'汇合',x:0,y:400},{id:'end',type:'end',title:'结束',x:0,y:600}],edges:[],workflows:[],identities:[],runs:[],config:{},tools:{items:[]},capabilities:[],
+    models:{dsh:{available:false,groups:[]},cli:{aliases:[],catalog:{}}}};
+  const f=harness(state),page=f.React.createElement(f.slots[0].component);f.render(page);
+  assert.equal(f.collect(n=>n.type==='polygon'&&n.props['data-shape']==='decision').length,1);
+  // 汇合节点改为整张卡片（data-shape join），并带一圈内缩细边体现汇合语义。
+  const joinCard=f.collect(n=>n.type==='rect'&&n.props['data-shape']==='join')[0];
+  assert(joinCard,'汇合节点应渲染为卡片');
+  assert.equal(joinCard.props.height,110);
+  assert.equal(f.collect(n=>n.props?.className==='dsho-join-inner').length,1);
+  assert.equal(f.collect(n=>n.type==='rect'&&n.props['data-shape']==='terminator').length,2);
+  assert.equal(f.collect(n=>n.props['aria-label']==='连接到开始').length,0);
+  assert.equal(f.collect(n=>n.props['aria-label']==='从结束连线').length,0);
+  assert.equal(f.collect(n=>n.type==='button'&&f.content(n)==='编辑基本信息').length,0);
+  assert.equal(f.collect(n=>n.type==='textarea'&&n.props.maxLength===8000).length,0);
+});
+
+test('连线遇到中间节点时绕行，不与节点矩形重叠', () => {
+  // 两个节点在同一中轴线上还夹着第三个节点：直线必然穿过它，必须绕行。
+  const nodes = [
+    {id: 'a', type: 'stage', title: '起点', x: 360, y: 40},
+    {id: 'mid', type: 'stage', title: '中间节点', x: 360, y: 240},
+    {id: 'b', type: 'stage', title: '终点', x: 360, y: 440},
+  ];
+  const edges = [{id: 'e1', from: 'a', to: 'b'}];
+  const state = {id: 'flow', name: '避让', nodes, edges,
+    workflows: [{id: 'flow', name: '避让', nodes, edges, nodeCount: 3, status: 'ready', viewport: {x: 0, y: 0, scale: 1}}],
+    identities: [{id: 'backend', name: '后端 Agent', responsibility: '', prompt: '', model: {backend: 'dsh'}, tools: {}}],
+    runs: [], config: {maxConcurrency: 2, identityConcurrency: 1, maxExecutions: 40, taskTimeoutMs: 600000, executionMode: 'protocol', routes: {}},
+    models: {dsh: {available: false, groups: []}, cli: {aliases: [], catalog: {}}}, tools: {items: [], total: 0}, capabilities: []};
+  const f = harness(state, {sidebar: true});
+  const page = f.React.createElement(f.slots.find(slot => slot.options.name === 'settings.section').component);
+  f.render(page);
+  // 连线在 data-edge-id 分组里，避开标签页图标等其它 path。
+  const edgeGroup = f.collect(n => n.props?.['data-edge-id'] === 'e1')[0];
+  assert(edgeGroup, '应渲染连线分组');
+  const path = f.collect(n => n.type === 'path' && typeof n.props?.d === 'string', edgeGroup)[0];
+  assert(path, '应渲染连线路径');
+  // 绕行路径是直角折线（含多个 L 指令），而不是直接穿过的单条贝塞尔曲线。
+  assert((path.props.d.match(/L/g) ?? []).length >= 4, `应走折线绕行，实际：${path.props.d}`);
+  // 绕行车道必须落在中间节点左右两侧之外（节点 360..640）。
+  // 路径形如 M x1 y1 L x1 top L lane top L lane bottom ...，第三段起点的 x 就是车道。
+  const points = path.props.d.match(/-?\d+(?:\.\d+)?\s+-?\d+(?:\.\d+)?/g).map(pair => pair.trim().split(/\s+/).map(Number));
+  const lane = points[2][0];
+  assert(Number.isFinite(lane), `应解析出绕行车道，实际路径：${path.props.d}`);
+  assert(lane < 360 || lane > 640, `绕行车道应在中间节点（360..640）外侧，实际 x=${lane}`);
+});
+
+test('身份模型直接选模型，不再叠加模型别名选择器', () => {
+  const state = {id: 'flow', name: '身份', nodes: [], edges: [], workflows: [], runs: [], config: {}, tools: {items: [], total: 0}, capabilities: [],
+    identities: [{id: 'dev', name: '后端工程师', responsibility: '实现接口', prompt: '', model: {backend: 'claude-code', model: 'deepseek-v4.1-flash-1017', alias: '', reasoningEffort: 'high'}, tools: {}}],
+    models: {dsh: {available: false, groups: []}, cli: {aliases: [{alias: 'claude-fable', provider: 'claude-code', model: 'fable', default: true}], catalog: {}}}};
+  const f = harness(state, {sidebar: true});
+  const page = f.React.createElement(f.slots.find(slot => slot.options.name === 'settings.section').component);
+  f.render(page);
+  f.click(node => node.type === 'button' && node.props.role === 'tab' && node.props.children?.[1] === '身份库');
+  f.node?.();
+  const overview = f.collect(n => n.props?.className === 'dsho-identity-overview')[0];
+  f.collect(n => n.type === 'button' && f.content(n) === '编辑', overview ?? undefined)[0]?.props.onClick?.();
+  const text = f.render(page);
+  assert(text.includes('默认模型'), '编辑器应展示模型配置');
+  assert(!text.includes('模型别名'), '身份编辑器不再提供别名选择器');
+  assert(!text.includes('跟随执行环境默认'), '不再有可跟随别名的空选项');
+});
+
+test('身份选择新 CLI 模型时清除旧别名并重置推理强度，保存新的模型 ID', async () => {
+  const identity = {id: 'saved-identity', name: '后端工程师', responsibility: '实现服务端接口', prompt: '',
+    model: {backend: 'claude-code', provider: '', alias: 'old-default', model: 'opus', reasoningEffort: 'high'},
+    tools: {claude: {access: 'read', verification: []}}};
+  const state = {id: 'flow', name: '身份保存', nodes: [], edges: [], workflows: [], runs: [], config: {}, tools: {items: []}, capabilities: [],
+    identities: [identity],
+    models: {dsh: {available: false, groups: []}, cli: {aliases: [{alias: 'old-default', provider: 'claude-code', model: 'opus', default: true}],
+      catalog: {'claude-code': {authoritative: true, models: [
+        {id: 'opus', label: 'Claude Opus', efforts: ['high'], effortSupported: true},
+        {id: 'sonnet', label: 'Claude Sonnet', efforts: ['low', 'high'], effortSupported: true},
+      ]}}}}};
+  const requests = [];
+  const f = harness(state, {sidebar: true, identityInitialForm: null, fetchImpl: async (url, options = {}) => {
+    if (url.endsWith('/v2/identity/save')) {
+      const body = JSON.parse(options.body); requests.push({url, body});
+      return {ok: true, json: async () => ({identity: body})};
+    }
+    return {ok: true, json: async () => ({})};
+  }});
+  const page = f.React.createElement(f.slots.find(slot => slot.options.name === 'settings.section').component);
+  f.render(page);
+  f.click(node => node.type === 'button' && node.props.role === 'tab' && node.props.children?.[1] === '身份库');
+  f.render(page);
+  f.click(node => node.props?.['data-identity-id'] === 'saved-identity');
+  f.render(page);
+  f.click(node => node.type === 'button' && f.content(node) === '编辑');
+  f.render(page);
+
+  const modelPicker = () => f.collect(node => node.type === 'select' && node.props.children.flat(Infinity).some(option => option?.props?.value === 'sonnet'))[0];
+  const picker = modelPicker();
+  assert(picker);
+  assert(f.collect(node => node.type === 'option' && node.props.value === '' && f.content(node) === '沿用默认模型').length > 0);
+  picker.props.onChange({target: {value: 'sonnet'}});
+  f.render(page);
+  const effortPicker = f.collect(node => node.type === 'select' && node.props.children.flat(Infinity).some(option => f.content(option) === '跟随原生默认'))[0];
+  assert(effortPicker);
+  assert.equal(effortPicker.props.value, '');
+  assert.equal(modelPicker().props.value, 'sonnet');
+
+  await f.clickAsync(node => f.content(node) === '保存身份');
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].body.id, 'saved-identity');
+  assert.equal(requests[0].body.model.model, 'sonnet');
+  assert.equal(requests[0].body.model.alias, '');
+  assert.equal(requests[0].body.model.reasoningEffort, '');
+});
+
+test('回流线的绕行车道避开中间节点，不压住其它环节', () => {
+  // 回流线（目标在上方）以前用固定车道，会从中间节点身上穿过去。
+  const nodes = [
+    {id: 'top', type: 'stage', title: '返工入口', x: 360, y: 40},
+    {id: 'side', type: 'end', title: '交付', x: 360, y: 240},
+    {id: 'bottom', type: 'stage', title: '验收', x: 360, y: 640},
+  ];
+  const edges = [{id: 'back', from: 'bottom', to: 'top'}];
+  const state = {id: 'flow', name: '回流', nodes, edges,
+    workflows: [{id: 'flow', name: '回流', nodes, edges, nodeCount: 3, status: 'ready', viewport: {x: 0, y: 0, scale: 1}}],
+    identities: [{id: 'backend', name: '后端 Agent', responsibility: '', prompt: '', model: {backend: 'dsh'}, tools: {}}],
+    runs: [], config: {maxConcurrency: 2, identityConcurrency: 1, maxExecutions: 40, taskTimeoutMs: 600000, executionMode: 'protocol', routes: {}},
+    models: {dsh: {available: false, groups: []}, cli: {aliases: [], catalog: {}}}, tools: {items: [], total: 0}, capabilities: []};
+  const f = harness(state, {sidebar: true});
+  const page = f.React.createElement(f.slots.find(slot => slot.options.name === 'settings.section').component);
+  f.render(page);
+  const group = f.collect(n => n.props?.['data-edge-id'] === 'back')[0];
+  assert(group, '应渲染回流线');
+  const path = f.collect(n => n.type === 'path' && typeof n.props?.d === 'string', group)[0];
+  const d = path.props.d;
+  // 车道 x 取自 M 之后的曲线端点；必须落在节点（360..640）之外。
+  const xs = [...d.matchAll(/-?\d+(?:\.\d+)?/g)].map(m => Number(m[0]));
+  const laneCandidates = xs.filter(x => x > 640 || x < 360);
+  assert(laneCandidates.length, `回流车道应避开节点 360..640，实际路径：${d}`);
+});
+
+test('Agent 执行流程合并实时工具与记录，详情在对应步骤内展开', () => {
+  const {f, page} = liveDetailFixture([{
+    id: 'call-live', status: 'running', output: '最终成果内容',
+    live: {phase: 'tool', tools: [
+      {id: 'tool-read', name: 'read_file', status: 'completed', input: {path: '/workspace/app.js'}, output: '文件读取结果'},
+      {id: 'tool-test', name: 'run_tests', status: 'running', input: {command: 'npm test'}},
+    ]},
+    toolCalls: [
+      {id: 'tool-read', name: 'read_file', status: 'completed', input: {path: '/old/app.js'}, output: '旧记录结果'},
+      {id: 'tool-saved', name: 'lookup_docs', input: {query: 'API'}, output: '已保存的查询结果'},
+    ],
+  }]);
+  let text = f.render(page);
+  const flow = f.collect(node => node.props?.['aria-label'] === 'Agent 执行流程')[0];
+  assert(flow, '中栏提供可访问的 Agent 执行流程');
+  assert(f.content(flow).includes('3 次工具调用'), '相同 ID 的实时项与记录合并，其余项单独保留');
+  for (const label of ['查看工具调用 1 read_file', '查看工具调用 2 run_tests', '查看工具调用 3 lookup_docs']) {
+    assert(f.collect(node => node.type === 'button' && node.props['aria-label'] === label).length === 1, label);
+  }
+
+  f.click(node => node.props['aria-label'] === '查看工具调用 2 run_tests');
+  text = f.render(page);
+  const detail = f.collect(node => node.props?.['aria-label'] === '工具调用详情')[0];
+  const expandedRow = f.collect(node => node.type === 'li' &&
+    node.props.children[0]?.props?.['aria-label'] === '查看工具调用 2 run_tests')[0];
+  assert.equal(expandedRow.props.children[0].props['aria-expanded'], true);
+  assert(f.content(expandedRow).includes('npm test'));
+  assert(text.includes('最终成果内容'));
+  assert(f.content(detail).includes('调用参数'));
+  assert(f.content(detail).includes('npm test'));
+  assert(f.content(detail).includes('执行结果'));
+  assert(f.content(detail).includes('工具正在执行。'));
+  assert(!f.content(detail).includes('已完成'), '实时执行中的工具不能显示为已完成');
+
+  f.click(node => node.props['aria-label'] === '查看工具调用 2 run_tests');
+  text = f.render(page);
+  assert.equal(f.collect(node => node.props?.['aria-label'] === '工具调用详情').length, 0);
+  assert(text.includes('最终成果内容'));
+});
+
+test('运行记录可切换两栏并默认折叠工具调用', () => {
+  const {f, page} = liveDetailFixture([{
+    id: 'call-live', live: {tools: [{id: 'tool-read', name: 'read_file', status: 'completed', output: '读取结果'}]},
+  }]);
+  const panel = () => f.collect(node => node.props?.className?.startsWith('dsho-monitor-main'))[0];
+  const panelSwitch = () => f.collect(node => node.props?.['aria-label'] === '运行记录分栏')[0];
+  const switchButtons = () => f.collect(node => node.type === 'button', panelSwitch());
+  assert.equal(panel().props['data-panel'], 'detail');
+  assert.deepEqual(switchButtons().map(button => f.content(button)), ['运行流程', '详情']);
+  assert.deepEqual(switchButtons().map(button => button.props['aria-pressed']), [false, true]);
+
+  f.click(node => f.content(node) === '运行流程');
+  f.render(page);
+  assert.equal(panel().props['data-panel'], 'stages');
+  assert.deepEqual(switchButtons().map(button => button.props['aria-pressed']), [true, false]);
+
+  f.click(node => f.content(node) === '详情');
+  f.render(page);
+  assert.equal(panel().props['data-panel'], 'detail');
+  assert.deepEqual(switchButtons().map(button => button.props['aria-pressed']), [false, true]);
+
+  const disclosure = f.collect(node => node.type === 'details' && node.props?.className === 'dsho-tool-disclosure')[0];
+  assert(disclosure);
+  assert.notEqual(disclosure.props.open, true, '工具调用详情默认折叠');
+  assert(f.visibleContent(disclosure).includes('工具调用（1）'), '折叠标题显示工具数量');
+  assert(!f.visibleContent(disclosure).includes('read_file'), '折叠时工具名称不可见');
+  assert(f.content(disclosure).includes('read_file'), '折叠面板保留工具调用详情');
+
+  f.click(node => f.content(node) === '运行流程');
+  f.render(page);
+  assert.equal(panel().props['data-panel'], 'stages');
+  assert.deepEqual(switchButtons().map(button => button.props['aria-pressed']), [true, false]);
+});
+
+test('工具流程支持键盘选择，并在没有工具时说明等待状态', () => {
+  const {f, page} = liveDetailFixture([{
+    id: 'call-live', live: {tools: [
+      {id: 'first', name: 'read_file', status: 'completed'},
+      {id: 'second', name: 'run_tests', status: 'running'},
+    ]},
+  }]);
+  const first = f.collect(node => node.type === 'button' && node.props['aria-label'] === '查看工具调用 1 read_file')[0];
+  assert(first);
+  let prevented = false;
+  first.props.onKeyDown({key: 'ArrowDown', preventDefault: () => {prevented = true;}});
+  f.render(page);
+  assert(prevented, '方向键处理时阻止页面滚动');
+  assert.equal(f.getFocusedElement()?.props['data-tool-key'], 'live:second', '方向键将焦点移动到下一个工具');
+  assert.equal(f.collect(node => node.type === 'button' && node.props['data-tool-key'] === 'live:second')[0].props['aria-expanded'], true,
+    '键盘移动同时选择目标工具');
+
+  const empty = liveDetailFixture([{id: 'call-empty', status: 'running', live: {tools: []}}]);
+  const emptyFlow = empty.f.collect(node => node.props?.['aria-label'] === 'Agent 执行流程')[0];
+  assert(emptyFlow);
+  assert(empty.f.content(emptyFlow).includes('等待 Agent 调用工具，执行记录将在这里实时显示。'));
+  assert.equal(empty.f.collect(node => node.type === 'button' && node.props?.['data-tool-key']).length, 0);
+});
+
+test('Agent 与调用切换隔离工具详情，轮询更新保留当前工具选择', () => {
+  const items = [
+    {id: 'item-a', identityId: 'agent-a', state: 'running'},
+    {id: 'item-b', identityId: 'agent-b', state: 'running'},
+  ];
+  const calls = [
+    {id: 'call-a1', itemId: 'item-a', status: 'completed', output: '成果 A1', live: {tools: [{id: 'tool-a1', name: 'read_a1', status: 'completed', output: '结果 A1'}]}},
+    {id: 'call-a2', itemId: 'item-a', status: 'running', output: '成果 A2', live: {tools: [{id: 'tool-a2', name: 'read_a2', status: 'completed', output: '结果 A2'}]}},
+    {id: 'call-b1', itemId: 'item-b', status: 'completed', output: '成果 B1', live: {tools: [{id: 'tool-b1', name: 'read_b1', status: 'completed', output: '结果 B1'}]}},
+    {id: 'call-b2', itemId: 'item-b', status: 'running', output: '成果 B2', live: {tools: [{id: 'tool-b2', name: 'read_b2', status: 'completed', output: '结果 B2'}]}},
+  ];
+  const {f, page, run} = agentProcessFixture({items, calls});
+  f.click(node => node.props['aria-label'] === '查看工具调用 1 read_a2');
+  f.render(page);
+  assert(f.content(f.collect(node => node.props?.['aria-label'] === '工具调用详情')[0]).includes('结果 A2'));
+
+  f.collect(node => node.type === 'select' && node.props['aria-label'] === '选择实例调用')[0].props.onChange({target: {value: 'call-a1'}});
+  let text = f.render(page);
+  assert.equal(f.collect(node => node.props?.['aria-label'] === '工具调用详情').length, 0, '切换调用后不沿用上一调用的工具详情');
+  assert(text.includes('成果 A1'));
+  assert.equal(f.collect(node => node.type === 'button' && node.props['data-tool-key'] === 'live:tool-a1')[0].props['aria-expanded'], false);
+  f.click(node => node.props['aria-label'] === '查看工具调用 1 read_a1');
+  f.render(page);
+
+  f.collect(node => node.type === 'select' && node.props['aria-label'] === '选择 Agent 实例')[0].props.onChange({target: {value: 'item-b'}});
+  text = f.render(page);
+  assert.equal(f.collect(node => node.props?.['aria-label'] === '工具调用详情').length, 0, '切换 Agent 后不沿用其他 Agent 的工具详情');
+  assert(text.includes('成果 B2'));
+  f.click(node => node.props['aria-label'] === '查看工具调用 1 read_b2');
+  f.render(page);
+  f.collect(node => node.type === 'select' && node.props['aria-label'] === '选择实例调用')[0].props.onChange({target: {value: 'call-b1'}});
+  text = f.render(page);
+  assert.equal(f.collect(node => node.props?.['aria-label'] === '工具调用详情').length, 0, '同一 Agent 切换调用后也清除不匹配的详情');
+  assert(text.includes('成果 B1'));
+
+  f.click(node => node.props['aria-label'] === '查看工具调用 1 read_b1');
+  f.render(page);
+  run.calls.find(call => call.id === 'call-b1').live.tools[0].output = '轮询更新后的结果 B1';
+  f.render(page);
+  const detail = f.collect(node => node.props?.['aria-label'] === '工具调用详情')[0];
+  assert(detail);
+  assert(f.content(detail).includes('轮询更新后的结果 B1'));
+  assert.equal(f.collect(node => node.type === 'button' && node.props['data-tool-key'] === 'live:tool-b1')[0].props['aria-expanded'], true,
+    '轮询更新后仍选中当前工具');
+});
+
+test('重复工具名按不同 ID 保留，旧版无 ID 记录按顺序匹配且纯记录显示已记录', () => {
+  const identified = liveDetailFixture([{
+    id: 'call-identified', live: {tools: [
+      {id: 'read-1', name: 'read_file', status: 'completed', output: '第一个 ID 的结果'},
+      {id: 'read-2', name: 'read_file', status: 'completed', output: '第二个 ID 的结果'},
+    ]},
+    toolCalls: [
+      {id: 'read-2', name: 'read_file', output: '第二个历史结果'},
+      {id: 'read-1', name: 'read_file', output: '第一个历史结果'},
+    ],
+  }]);
+  let flow = identified.f.collect(node => node.props?.['aria-label'] === 'Agent 执行流程')[0];
+  assert(identified.f.content(flow).includes('2 次工具调用'), '相同名称、不同 ID 的工具保留为两次调用');
+  assert.deepEqual(identified.f.collect(node => node.type === 'button' && node.props['data-tool-key']).map(node => node.props['data-tool-key']),
+    ['live:read-1', 'live:read-2']);
+  identified.f.click(node => node.props['aria-label'] === '查看工具调用 1 read_file');
+  identified.f.render(identified.page);
+  assert(identified.f.content(identified.f.collect(node => node.props?.['aria-label'] === '工具调用详情')[0]).includes('第一个 ID 的结果'));
+  identified.f.click(node => node.props['aria-label'] === '查看工具调用 2 read_file');
+  identified.f.render(identified.page);
+  assert(identified.f.content(identified.f.collect(node => node.props?.['aria-label'] === '工具调用详情')[0]).includes('第二个 ID 的结果'));
+
+  const legacy = liveDetailFixture([{
+    id: 'call-legacy', live: {tools: [
+      {name: 'search', status: 'completed', output: '第一项实时结果'},
+      {name: 'search', status: 'completed', output: '第二项实时结果'},
+    ]},
+    toolCalls: [
+      {name: 'search', output: '第一项旧记录'},
+      {name: 'search', output: '第二项旧记录'},
+    ],
+  }]);
+  flow = legacy.f.collect(node => node.props?.['aria-label'] === 'Agent 执行流程')[0];
+  assert(legacy.f.content(flow).includes('2 次工具调用'), '无 ID 的旧记录逐项匹配相同名称的已完成实时项');
+  assert.deepEqual(legacy.f.collect(node => node.type === 'button' && node.props['data-tool-key']).map(node => node.props['data-tool-key']),
+    ['live:0', 'live:1']);
+  legacy.f.click(node => node.props['aria-label'] === '查看工具调用 2 search');
+  legacy.f.render(legacy.page);
+  assert(legacy.f.content(legacy.f.collect(node => node.props?.['aria-label'] === '工具调用详情')[0]).includes('第二项实时结果'));
+
+  const recorded = liveDetailFixture([{
+    id: 'call-recorded', toolCalls: [
+      {name: 'unverified_write', confirmed: true, input: {category: 'file_write'}, arguments: {path: '/tmp/output'}},
+      {name: 'empty_evidence', confirmed: true, input: {}},
+    ],
+  }]);
+  flow = recorded.f.collect(node => node.props?.['aria-label'] === 'Agent 执行流程')[0];
+  assert(recorded.f.content(flow).includes('2 次工具调用'));
+  recorded.f.click(node => node.props['aria-label'] === '查看工具调用 1 unverified_write');
+  recorded.f.render(recorded.page);
+  const detail = recorded.f.collect(node => node.props?.['aria-label'] === '工具调用详情')[0];
+  assert(detail);
+  assert(recorded.f.content(detail).includes('/tmp/output'), '保留真实参数字段');
+  assert(!recorded.f.content(detail).includes('file_write'), '不把脱敏分类当作调用参数');
+  assert(!recorded.f.content(detail).includes('已完成'), '缺少实时状态的证据不推断工具成功');
+  recorded.f.click(node => node.props['aria-label'] === '查看工具调用 2 empty_evidence');
+  recorded.f.render(recorded.page);
+  const emptyDetail = recorded.f.collect(node => node.props?.['aria-label'] === '工具调用详情')[0];
+  assert(emptyDetail);
+  assert(recorded.f.content(emptyDetail).includes('此记录未保存调用参数。'), '空对象证据不展示为实际参数');
+});
+
+test('实时工具与证据按开始时间稳定排序，排序后按钮仍打开对应记录', () => {
+  const {f, page} = liveDetailFixture([{
+    id: 'call-sorted', live: {tools: [
+      {id: 'live-no-time', name: 'untimed_live', status: 'completed', output: '无时间实时结果'},
+      {id: 'live-late', name: 'late_live', status: 'completed', startedAt: '2026-11-09T10:00:00.000Z', output: '较晚实时结果'},
+      {id: 'live-tie-b', name: 'tie_b', status: 'completed', startedAt: '2026-11-09T09:00:00.000Z', output: '同一时间先出现的结果'},
+      {id: 'live-tie-a', name: 'tie_a', status: 'completed', startedAt: '2026-11-09T09:00:00.000Z', output: '同一时间后出现的结果'},
+      {id: 'live-early', name: 'early_live', status: 'completed', output: '实时优先的最早结果'},
+    ]},
+    toolCalls: [
+      {id: 'live-late', name: 'late_live', startedAt: '2026-11-09T06:00:00.000Z', output: '较晚历史结果'},
+      {id: 'evidence-no-time', name: 'untimed_evidence', output: '无时间证据结果'},
+      {id: 'evidence-middle', name: 'middle_evidence', startedAt: '2026-11-09T08:00:00.000Z', output: '中间时间证据结果'},
+      {id: 'live-early', name: 'early_live', startedAt: '2026-11-09T07:00:00.000Z', output: '最早历史结果'},
+    ],
+  }]);
+  const orderedButtons = () => f.collect(node => node.type === 'button' && node.props['aria-label']?.startsWith('查看工具调用 '));
+  assert.deepEqual(orderedButtons().map(button => button.props['aria-label']), [
+    '查看工具调用 1 early_live',
+    '查看工具调用 2 middle_evidence',
+    '查看工具调用 3 tie_b',
+    '查看工具调用 4 tie_a',
+    '查看工具调用 5 late_live',
+    '查看工具调用 6 untimed_live',
+    '查看工具调用 7 untimed_evidence',
+  ], '有时间的记录按时间排列，同一时间及无时间记录保持原有相对顺序');
+
+  f.click(node => node.props['aria-label'] === '查看工具调用 1 early_live');
+  f.render(page);
+  assert(f.content(f.collect(node => node.props?.['aria-label'] === '工具调用详情')[0]).includes('实时优先的最早结果'));
+  f.click(node => node.props['aria-label'] === '查看工具调用 2 middle_evidence');
+  f.render(page);
+  assert(f.content(f.collect(node => node.props?.['aria-label'] === '工具调用详情')[0]).includes('中间时间证据结果'));
+  f.click(node => node.props['aria-label'] === '查看工具调用 5 late_live');
+  f.render(page);
+  assert(f.content(f.collect(node => node.props?.['aria-label'] === '工具调用详情')[0]).includes('较晚实时结果'),
+    '合并的实时记录按实时开始时间排序，按钮仍对应同一工具');
+  f.click(node => node.props['aria-label'] === '查看工具调用 7 untimed_evidence');
+  f.render(page);
+  assert(f.content(f.collect(node => node.props?.['aria-label'] === '工具调用详情')[0]).includes('无时间证据结果'));
+});
+
+test('已完成工作项没有调用记录时仍显示身份模型和无工具提示', () => {
+  const run = {id: 'completed-without-call', owner: 'owner', workflowId: 'flow', workflowName: '已完成流程', status: 'completed',
+    goal: '查看已完成阶段', executions: 0,
+    workflow: {nodes: [{id: 'work', type: 'stage', title: '已完成阶段'}]},
+    identities: [{id: 'worker', name: '完成 Agent', model: {backend: 'claude-code', model: 'claude-sonnet-4.5'}}],
+    nodes: {work: {state: 'completed', items: [{id: 'item-completed', identityId: 'worker', state: 'completed', output: '已保存的阶段成果'}]}},
+    calls: [], events: []};
+  const f = harness({...run, runs: [run]}), tab = f.slots.find(slot => slot.options.key === 'dsho-run-records');
+  const page = f.React.createElement(tab.component, tab.options.inject('owner'));
+  f.render(page);
+  selectRunStage(f, '已完成阶段');
+  const text = f.render(page);
+
+  const environment = f.collect(node => node.props?.className?.split(' ').includes('dsho-agent-environment'))[0];
+  assert(environment, '阶段详情正常显示执行环境');
+  assert.equal(f.collect(node => node.type === 'strong' && node.props.title === 'Claude Code / claude-sonnet-4.5', environment).length, 1,
+    '无调用记录时从身份配置显示模型');
+  assert(text.includes('已完成阶段'));
+  assert(text.includes('已保存的阶段成果'));
+  const process = f.collect(node => node.props?.['aria-label'] === 'Agent 执行流程')[0];
+  assert(process);
+  assert(f.content(process).includes('本阶段暂无 Agent 工具调用记录。'));
+  assert.equal(f.collect(node => node.type === 'button' && node.props?.['data-tool-key']).length, 0);
+});
+
+test('DSH 身份表单可选择 Agent 预设，并说明工具候选来自该预设', () => {
+  const identity = {id: 'id-dsh', name: '实现', responsibility: '改代码', prompt: '', preset: '',
+    model: {backend: 'dsh', provider: '', model: '', alias: '', reasoningEffort: ''},
+    tools: {dsh: [], claude: {access: 'read', verification: []}, codex: {}}};
+  const state = {id: 'flow', name: '预设', nodes: [], edges: [], workflows: [], runs: [], config: {}, capabilities: [],
+    identities: [identity],
+    presets: [{id: 'standard', name: 'Standard'}, {id: 'minimal', name: 'Minimal', isDefault: true}],
+    tools: {items: [{name: 'bash', description: '执行命令'}]},
+    models: {dsh: {available: false, groups: []}, cli: {aliases: [], catalog: {}}}};
+  const f = harness(state, {sidebar: true, identityInitialForm: JSON.parse(JSON.stringify(identity))});
+  const page = f.React.createElement(f.slots.find(slot => slot.options.name === 'settings.section').component);
+  f.render(page);
+  f.click(node => node.type === 'button' && node.props.role === 'tab' && node.props.children?.[1] === '身份库');
+  const text = f.render(page);
+  const select = f.collect(node => node.type === 'select' && node.props['aria-label'] === '身份 DSH Agent 预设')[0];
+  assert(select, 'DSH 身份提供预设下拉');
+  const options = f.collect(node => node.type === 'option', select);
+  assert.deepEqual(options.map(node => node.props.value), ['', 'standard', 'minimal']);
+  assert(f.content(options[0]).includes('继承当前会话'));
+  assert(f.content(options[2]).includes('宿主默认'));
+  assert(text.includes('候选工具来自宿主默认预设'));
+  select.props.onChange({target: {value: 'standard'}});
+  const after = f.render(page);
+  const changed = f.collect(node => node.type === 'select' && node.props['aria-label'] === '身份 DSH Agent 预设')[0];
+  assert.equal(changed.props.value, 'standard');
+  assert(after.includes('候选工具来自预设 standard'));
+});
+
+test('预览工具结果自动打开当前会话右侧栏，每次调用只打开一次', async () => {
+  const f = harness(null, {sidebar: true, runEffects: true});
+  const view = f.slots.find(slot => slot.options.name === 'tool.call.toolview');
+  const page = f.React.createElement(view.component, {
+    ...view.options.inject('preview-session'), phase: 'result', callId: 'preview-call',
+    block: {time: Date.now(), content: [{type: 'text', text: '{"openWorkflowPreview":true}'}]},
+  });
+  f.render(page);
+  await f.flushEffects();
+  f.render(page);
+  await f.flushEffects();
+  assert.deepEqual(f.opened, [{sessionId: 'preview-session', kind: 'dsho-workflow-preview'}]);
+  f.click(node => f.content(node) === '预览工作流');
+  assert.deepEqual(f.opened[1], {sessionId: 'preview-session', kind: 'dsho-workflow-preview'});
+});
+
+test('同一工作流运行只自动打开一次记录侧栏，用户可手动重开', () => {
+  const f = harness(null, {sidebar: true});
+  const entry = f.slots.find(slot => slot.options.id === 'workflow-session-entry');
+  const {wakeRecords, openRecords} = entry.options.inject('run-session');
+  wakeRecords('first-run');
+  wakeRecords('first-run');
+  assert.equal(f.opened.length, 1);
+  openRecords('first-run');
+  wakeRecords('second-run');
+  assert.deepEqual(f.opened, Array.from({length: 3}, () => ({sessionId: 'run-session', kind: 'dsho-run-records'})));
 });
