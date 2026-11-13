@@ -434,3 +434,32 @@ test('原生模型刷新等待完成、合并手动模型并合并并发刷新�
   assert.equal(engine.modelCatalog(), result);
   assert.equal(engine.config.models[0].model, 'manual-model');
 });
+
+test('首次读取原生目录合并并发请求，保留旧配置但不把 Claude 历史 ID 重新注入选择器', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-native-catalog-'));
+  let reads = 0;
+  const engine = new Orchestrator({root, adapter: {providers: () => ['codex', 'claude-code'], refreshModels: async () => {
+    reads++; return {'claude-code': {authoritative: true, models: [{id: 'future-family', label: '显示名', resolvedModel: 'wire-model', efforts: ['high']}]}};
+  }}});
+  t.after(async () => {await engine.close(); rmSync(root, {recursive: true, force: true});});
+  engine.updateConfig({models: [{provider: 'claude-code', model: 'old-wire-model', alias: 'saved', default: true, reasoningEffort: 'max'}]});
+  await Promise.all([engine.ensureModelCatalog(), engine.ensureModelCatalog()]);
+  assert.equal(reads, 1);
+  assert.deepEqual(engine.modelCatalog()['claude-code'].models.map(row => row.id), ['future-family']);
+  assert.equal(engine.config.models[0].model, 'old-wire-model');
+  await engine.ensureModelCatalog(); assert.equal(reads, 1);
+  await engine.refreshModels(); assert.equal(reads, 2);
+});
+
+test('执行方式留空表示按后端默认，不能因配置为空导致插件初始化崩溃', async t => {
+  // 回归：v1 校验曾只接受 terminal/protocol，留空会让 apply 直接抛错，整个插件判为未激活。
+  const root = mkdtempSync(join(tmpdir(), 'dsh-orchestrator-mode-'));
+  const adapter = {providers: () => ['codex'], modelCatalog: () => ({codex: {models: [], efforts: []}})};
+  for (const executionMode of ['', 'protocol', 'terminal', undefined]) {
+    const engine = new Orchestrator({root: join(root, String(executionMode)), adapter, config: {executionMode}});
+    assert.ok(['', 'protocol', 'terminal'].includes(engine.config.executionMode ?? ''), String(executionMode));
+    await engine.close();
+  }
+  assert.throws(() => new Orchestrator({root: join(root, 'bad'), adapter, config: {executionMode: 'pty'}}), /执行方式必须是/);
+  rmSync(root, {recursive: true, force: true});
+});

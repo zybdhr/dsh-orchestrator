@@ -7,6 +7,7 @@ import {randomUUID} from 'node:crypto';
 import {withCodexRuntime, observeCodexErrors} from './codex-runtime.js';
 import {withClaudeTools} from './claude-permissions.js';
 import {createSessionProvider} from './native-sessions.js';
+import {grantsFullWriteAccess} from './permission-context.js';
 
 export const EFFORTS = Object.freeze({
   codex: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
@@ -143,7 +144,7 @@ export function modelCatalog(codeHome = process.env.CODEX_HOME ?? join(homedir()
   for (const [key, value] of Object.entries(merged)) {
     if (!/^(?:ANTHROPIC|CLAUDE_CODE)_(?:[A-Z0-9]+_)*MODEL$/.test(key)) continue;
     const name = typeof merged[`${key}_NAME`] === 'string' ? merged[`${key}_NAME`].trim() : '';
-    add('claude-code', value, name && name !== value && name !== 'auto' ? `${value} · ${name}` : value);
+    add('claude-code', value, name || value);
   }
   // 默认展示用户配置的入口；原生别名、解析 ID 和辅助模型仍可在额外候选中找到。
   const explicit = Array.isArray(settings.availableModels) && settings.availableModels.length ? settings.availableModels
@@ -190,14 +191,18 @@ export async function configuredProvider(ctx, provider, options, importImplement
     subagents: {registerProvider: value => {instance = value;}},
     subprocess: {spawn: spec => {
       let next = withReasoning(spec, provider, options.reasoningEffort);
-      if (provider === 'claude-code') next = withClaudeTools(next, options);
+      if (provider === 'claude-code') {
+        const permissionMode = options.writeAccess && grantsFullWriteAccess(options.permissionContext)
+          ? 'bypassPermissions' : options.writeAccess ? 'acceptEdits' : undefined;
+        next = withClaudeTools(next, {...options, ...(permissionMode ? {permissionMode} : {})});
+      }
       const child = subprocess.spawn(provider === 'codex' ? withCodexRuntime(next) : next);
       if (provider === 'codex') diagnostics.push(observeCodexErrors(child.stdout));
       return child;
     }},
     logger: ctx.logger,
   }, {...config, providerName: name,
-    ...(provider === 'claude-code' && options.writeAccess ? {permissionMode: 'acceptEdits'} : {}),
+    ...(provider === 'claude-code' ? {permissionMode: options.writeAccess ? grantsFullWriteAccess(options.permissionContext) ? 'bypassPermissions' : 'acceptEdits' : options.permissionContext?.known ? 'dontAsk' : config.permissionMode} : {}),
     ...(options.model ? {model: options.model} : {}),
     env: {...config.env, ...(provider === 'claude-code' && options.reasoningEffort ? {CLAUDE_CODE_EFFORT_LEVEL: options.reasoningEffort} : {})},
   });

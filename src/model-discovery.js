@@ -11,13 +11,24 @@ import {EFFORTS} from './native-models.js';
 // 只投影目录元数据，错误与原生自由文本不透传到浏览器。
 export function mergeDiscoveredModels(catalog, provider, rows, source = '原生目录') {
   const target = catalog[provider];
+  // Claude 初始化目录是选择器的权威来源；本地配置与历史模型不扩充原生入口。
+  if (provider === 'claude-code') {
+    target.additionalModels = target.models;
+    target.models = [];
+    target.authoritative = true;
+  }
   for (const row of rows.slice(0, 1000)) {
     const id = row?.id;
     if (typeof id !== 'string' || !id.trim() || id.length > 200 || /[\x00-\x1f]/.test(id)) continue;
     const efforts = (Array.isArray(row.efforts) ? row.efforts : []).filter(value => EFFORTS[provider].includes(value));
     const previous = target.models.find(model => model.id === id);
     const metadata = {id, label: typeof row.label === 'string' ? row.label.replace(/[\x00-\x1f]/g, '').slice(0, 200) : id,
-      efforts, ...(typeof row.effortSupported === 'boolean' ? {effortSupported: row.effortSupported} : {}), ...(row.hidden ? {hidden: true} : {})};
+      efforts, ...(typeof row.resolvedModel === 'string' && row.resolvedModel.length <= 200 && !/[\x00-\x1f]/.test(row.resolvedModel) ? {resolvedModel: row.resolvedModel} : {}),
+      ...(typeof row.effortSupported === 'boolean' ? {effortSupported: row.effortSupported} : {}), ...(row.hidden ? {hidden: true} : {})};
+    if (provider === 'claude-code' && id === 'default') {
+      target.defaultModel = metadata;
+      continue;
+    }
     if (previous) {
       if (efforts.length) previous.efforts = efforts;
       if (metadata.label !== id) previous.label = metadata.label;
@@ -90,8 +101,8 @@ export async function discoverProviderModels(ctx, provider, {timeoutMs = 15000, 
       spawnClaudeCodeProcess: spec => new ManagedSdkProcess(spawn({argv: [spec.command, ...spec.args], cwd: spec.cwd, env: spec.env})),
     }});
     const models = await bounded(query.supportedModels());
-    return models.flatMap(row => [...new Set([row.value, row.resolvedModel].filter(Boolean))].map(id => ({id,
-      label: row.displayName, effortSupported: row.supportsEffort, efforts: row.supportedEffortLevels ?? []})));
+    return models.map(row => ({id: row.value, resolvedModel: row.resolvedModel,
+      label: row.displayName, effortSupported: row.supportsEffort, efforts: row.supportedEffortLevels ?? []}));
   } finally {
     clearTimeout(timer); closePrompt?.();
     try {query?.close();} finally {

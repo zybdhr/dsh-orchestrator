@@ -95,10 +95,10 @@ test('Claude 模型自动识别所有 *_MODEL 槽位（含 FABLE），显示名�
   const catalog = modelCatalog('/not-used', {claudeHome: root, env: {ANTHROPIC_SMALL_FAST_MODEL: 'small-fast'}});
   const ids = catalog['claude-code'].models.map(m => m.id);
   assert.deepEqual(ids, ['claude-fable-5[1M]', 'claude-haiku-5-5', 'claude-opus-5[1M]', 'claude-sonnet-5', 'deepseek-v4.1-flash-1017', 'small-fast']);
-  assert.equal(catalog['claude-code'].models[1].label, 'claude-haiku-5-5 · deepseek-v4.1-flash-1017');
-  assert.equal(catalog['claude-code'].models[0].label, 'claude-fable-5[1M]');
+  assert.equal(catalog['claude-code'].models[1].label, 'deepseek-v4.1-flash-1017');
+  assert.equal(catalog['claude-code'].models[0].label, 'auto');
   assert.deepEqual(catalog['claude-code'].models.filter(model => model.preferred).map(model => model.id), ids.slice(0, 4));
-  for (const unwanted of ['secret-token', 'private', 'auto']) assert(!JSON.stringify(catalog).includes(unwanted), unwanted);
+  for (const unwanted of ['secret-token', 'private']) assert(!JSON.stringify(catalog).includes(unwanted), unwanted);
 });
 test('默认别名不重复 CLI 前缀', () => {
   assert.equal(defaultModelAlias('claude-code', 'claude-opus-5[1M]'), 'claude-opus-5-1m');

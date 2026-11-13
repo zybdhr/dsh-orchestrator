@@ -141,14 +141,18 @@ export class Orchestrator {
   }
   providers() { return this.adapter.providers(); }
   modelCatalog() { return this.catalog ??= this.adapter.modelCatalog?.() ?? modelCatalog(); }
+  ensureModelCatalog() {
+    return this.catalogQueried ? this.modelCatalog() : this.refreshModels();
+  }
   refreshModels() {
     if (this.catalogRefresh) return this.catalogRefresh;
     const result = this.adapter.refreshModels?.() ?? this.adapter.modelCatalog?.() ?? modelCatalog();
     const apply = catalog => {
+      this.catalogQueried = true;
       // 手动配置的模型始终可选，不因原生列表暂缺而消失。
       for (const entry of this.config.models) {
         const group = catalog[entry.provider];
-        if (group && !group.models.some(model => model.id === entry.model) && entry.model) group.models.push({id: entry.model, label: entry.model, efforts: [], sources: ['已配置']});
+        if (group && !group.authoritative && !group.models.some(model => model.id === entry.model) && entry.model) group.models.push({id: entry.model, label: entry.model, efforts: [], sources: ['已配置']});
       }
       this.catalog = catalog; return catalog;
     };
@@ -177,7 +181,8 @@ export class Orchestrator {
     throw new Error(`${context}目标不是已启用的后端或模型别名（未启用或不存在）：${value}`);
   }
   validateConfig(c) {
-    assert(['terminal', 'protocol'].includes(c.executionMode), '执行方式必须是 terminal 或 protocol');
+    // 留空表示按后端默认（CLI 走原生协议）；与 v2 配置语义保持一致，避免初始化直接崩溃。
+    assert(['', 'terminal', 'protocol'].includes(c.executionMode ?? ''), '执行方式必须是 terminal、protocol 或留空按后端默认');
     assert(Number.isInteger(c.maxConcurrency) && c.maxConcurrency >= 1 && c.maxConcurrency <= 4, '并发必须为 1–4');
     assert(Number.isInteger(c.maxExecutions) && c.maxExecutions >= 2 && c.maxExecutions <= 100, '执行次数上限必须为 2–100');
     assert(Number.isInteger(c.taskTimeoutMs) && c.taskTimeoutMs >= 1000 && c.taskTimeoutMs <= 3600000, '单次超时必须为 1 秒–1 小时');

@@ -42,7 +42,8 @@ test('Claude 查询原生目录，保留别名与真实模型 ID，不发送 pro
     supplied = args;
     return {supportedModels: async () => [{value: 'family', resolvedModel: 'actual-model', displayName: 'Model', supportsEffort: false}], close() {closed = true;}};
   }});
-  assert.deepEqual(rows.map(row => row.id), ['family', 'actual-model']);
+  assert.deepEqual(rows.map(row => row.id), ['family']);
+  assert.equal(rows[0].resolvedModel, 'actual-model');
   assert.equal(rows[0].effortSupported, false);
   assert.equal(supplied.options.persistSession, false);
   assert.equal(supplied.options.strictMcpConfig, true);
@@ -74,4 +75,23 @@ test('原生目录失败保留本地候选并给出安全提示，不泄漏远�
   assert(catalog['claude-code'].models.some(row => row.id === 'claude-code-configured'));
   assert(catalog.codex.warning.includes('保留本地'));
   assert(!JSON.stringify(catalog).includes('secret remote token'));
+});
+
+test('Claude 原生入口独立于同名标签、解析 ID 和本地历史候选，default 只提供默认能力', () => {
+  const catalog = {'claude-code': {models: [{id: 'stale-model', label: '旧候选'}], efforts: []}};
+  mergeDiscoveredModels(catalog, 'claude-code', [
+    {id: 'default', resolvedModel: 'wire-main', label: 'Default', efforts: ['low', 'max'], effortSupported: true},
+    {id: 'new-family-a', resolvedModel: 'same-wire', label: '自定义显示名', efforts: ['high'], effortSupported: true},
+    {id: 'new-family-b', resolvedModel: 'same-wire', label: '自定义显示名', efforts: [], effortSupported: false},
+    {id: 'future-family', resolvedModel: 'other-wire', label: 'auto', efforts: ['low', 'xhigh'], effortSupported: true},
+  ]);
+  const group = catalog['claude-code'];
+  assert.deepEqual(group.models.map(row => row.id), ['new-family-a', 'new-family-b', 'future-family']);
+  assert.deepEqual(group.models.map(row => row.label), ['自定义显示名', '自定义显示名', 'auto']);
+  assert.deepEqual(group.models[0].efforts, ['high']);
+  assert.equal(group.models[1].effortSupported, false);
+  assert.equal(group.defaultModel.resolvedModel, 'wire-main');
+  assert.deepEqual(group.defaultModel.efforts, ['low', 'max']);
+  assert(group.authoritative);
+  assert.equal(group.additionalModels[0].id, 'stale-model');
 });

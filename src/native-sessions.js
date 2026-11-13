@@ -9,12 +9,21 @@ import {NO_START_CAPABILITIES, assertUsableCwd, settleRunResult, subprocessRunHa
 import {scrubbedParentEnv} from '@deepseek-ai/dsh-subprocess';
 import {resolveCodexRuntime, codexErrorDetail} from './codex-runtime.js';
 import {withClaudeTools} from './claude-permissions.js';
+import {toolEvidence} from './tool-evidence.js';
+import {grantsFullWriteAccess} from './permission-context.js';
 
 const idValid = id => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,200}$/.test(id);
 const fail = (message, code = 'ORCHESTRATOR_SESSION_BLOCKED') => Object.assign(new Error(message), {code});
 const contextLimit = value => /contextWindowExceeded|context.{0,25}(?:length|window|limit).{0,30}(?:exceed|full|large|long)|prompt is too long|too many tokens|maximum context/i.test(String(value));
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const result = text => ({stopReason: 'completed', output: [{type: 'text', text}]});
+// 与终端 hook 的输入上限保持一致；达到上限时显式失败，避免把结构化上报截成不可解析的 JSON。
+const MAX_AGENT_OUTPUT_BYTES = 1024 * 1024;
+const completeOutput = value => {
+  const text = String(value ?? '');
+  if (Buffer.byteLength(text, 'utf8') > MAX_AGENT_OUTPUT_BYTES) throw fail('原生 Agent 结果超过 1 MiB，拒绝静默截断', 'ORCHESTRATOR_OUTPUT_TOO_LARGE');
+  return text;
+};
 
 /** 保留官方 SDK 所需的 Node 进程外观，生命周期仍由 DSH managed range 管理。 */
 export class ManagedSdkProcess extends EventEmitter {
@@ -54,8 +63,9 @@ export async function createSessionProvider(ctx, provider, options, dependencies
   const compacted = () => {update({compactions: (state?.compactions ?? 0) + 1, recovery: undefined}); event('compacted');};
   const markError = error => {
     const overflow = error.code === 'ORCHESTRATOR_CONTEXT_LIMIT' || contextLimit(error.message);
-    failure = {code: overflow ? 'ORCHESTRATOR_CONTEXT_LIMIT' : 'ORCHESTRATOR_SESSION_BLOCKED',
-      message: overflow ? '原生上下文达到上限，已停止；显式恢复后先压缩，不自动重放业务操作' : '原生会话调用失败，已保留检查点；请检查会话、权限或后端状态后显式恢复'};
+    const outputTooLarge = error.code === 'ORCHESTRATOR_OUTPUT_TOO_LARGE';
+    failure = {code: overflow ? 'ORCHESTRATOR_CONTEXT_LIMIT' : outputTooLarge ? 'ORCHESTRATOR_OUTPUT_TOO_LARGE' : 'ORCHESTRATOR_SESSION_BLOCKED',
+      message: overflow ? '原生上下文达到上限，已停止；显式恢复后先压缩，不自动重放业务操作' : outputTooLarge ? error.message : '原生会话调用失败，已保留检查点；请检查会话、权限或后端状态后显式恢复'};
     if (overflow && state) update({recovery: 'compact'});
     // 只暴露分类后的诊断，不将远端自由文本或凭据写入调用记录。
     const safe = provider === 'codex' ? codexErrorDetail(error) : undefined;
@@ -109,10 +119,12 @@ export async function createSessionProvider(ctx, provider, options, dependencies
           opened(sessionId);
           const env = {...scrubbedParentEnv(), ...config.env,
             ...(options.reasoningEffort ? {CLAUDE_CODE_EFFORT_LEVEL: options.reasoningEffort} : {})};
-          const permissionMode = options.writeAccess ? 'acceptEdits' : config.permissionMode;
+          const permissionMode = options.writeAccess
+            ? grantsFullWriteAccess(options.permissionContext) ? 'bypassPermissions' : 'acceptEdits'
+            : options.permissionContext?.known ? 'dontAsk' : config.permissionMode;
           const sdkOptions = {cwd: request.cwd, env, model: options.model || config.model, persistSession: true,
             ...(reusable ? {resume: prior.id} : {sessionId}), abortController: controller, permissionMode,
-            settings: {autoCompactEnabled: true},
+            settings: {autoCompactEnabled: true}, includePartialMessages: true,
             disallowedTools: ['AskUserQuestion', 'ExitPlanMode'],
             ...(permissionMode === 'bypassPermissions' ? {allowDangerouslySkipPermissions: true} : {canUseTool: async () => ({behavior: 'deny', message: '编排后端不能交互授权'})}),
             onElicitation: async () => ({action: 'decline'}), onUserDialog: async () => ({behavior: 'cancelled'}), supportedDialogKinds: ['refusal_fallback_prompt'],
@@ -120,17 +132,59 @@ export async function createSessionProvider(ctx, provider, options, dependencies
               const overlay = {...spec.env};
               for (const key of Object.keys(scrubbedParentEnv())) if (!(key in spec.env)) overlay[key] = undefined;
               const managed = spawn(withClaudeTools({argv: [spec.command, ...spec.args], cwd: spec.cwd, env: overlay,
-                signal: spec.signal, graceMs: config.disposeGraceMs ?? 3000, stdio: {stdin: 'pipe', stdout: 'pipe', stderr: {maxBytes: 8192}}}, options));
+                signal: spec.signal, graceMs: config.disposeGraceMs ?? 3000, stdio: {stdin: 'pipe', stdout: 'pipe', stderr: {maxBytes: 8192}}}, {
+                ...options,
+                permissionMode,
+              }));
               return new ManagedSdkProcess(managed);
             }};
           query = sdk.query({prompt: c.operation === 'compact' ? '/compact Preserve task requirements, authorization limits, modified paths, verification evidence and unresolved issues.' : request.prompt.map(b => b.text).join('\n'), options: sdkOptions});
           if (!child) throw fail('Claude SDK 未通过 DSH 子进程服务创建进程');
           task = async () => {
-            let terminal, didCompact = false;
+            let terminal, didCompact = false, streamedText = false;
+            const pendingTools = new Map();
+            const startedTools = new Set();
+            const startTool = block => {
+              if (typeof block?.id !== 'string' || block.id.length > 200 || startedTools.has(block.id) || startedTools.size >= 100) return;
+              const tool = toolEvidence(block.name, {});
+              if (!tool) return;
+              startedTools.add(block.id);
+              event('tool-start', {id: block.id, name: tool.name});
+            };
             for await (const message of query) {
               if (message.session_id && message.session_id !== sessionId) throw fail('Claude 恢复到了其他会话');
+              if (message.type === 'stream_event') {
+                const stream = message.event;
+                if (stream?.type === 'message_start') streamedText = false;
+                if (stream?.type === 'content_block_start' && stream.content_block?.type === 'tool_use') startTool(stream.content_block);
+                if (stream?.type === 'content_block_delta') {
+                  const delta = stream.delta;
+                  if (delta?.type === 'text_delta' && typeof delta.text === 'string') {
+                    streamedText = true; event('text', {text: delta.text});
+                  } else if (delta?.type === 'thinking_delta') event('activity', {phase: 'thinking'});
+                  else if (delta?.type === 'input_json_delta') event('activity', {phase: 'tool-input'});
+                }
+              }
+              if (message.type === 'assistant') {
+                if (typeof message.message?.model === 'string') event('model', {model: message.message.model});
+                const text = (message.message?.content ?? []).filter(block => block.type === 'text' && typeof block.text === 'string').map(block => block.text).join('\n');
+                if (text && !streamedText) event('text', {text});
+                streamedText = false;
+              }
               if (message.type === 'system' && message.subtype === 'compact_boundary') {didCompact = true; compacted();}
               if (message.type === 'result') terminal = message;
+              for (const block of message.message?.content ?? []) {
+                if (message.type === 'assistant' && block.type === 'tool_use' && typeof block.id === 'string' && block.id.length <= 200 && pendingTools.size < 100) {
+                  startTool(block);
+                  const tool = toolEvidence(block.name, block.input); if (tool) pendingTools.set(block.id, tool);
+                }
+                if (message.type === 'user' && block.type === 'tool_result') {
+                  const tool = pendingTools.get(block.tool_use_id); pendingTools.delete(block.tool_use_id);
+                  startedTools.delete(block.tool_use_id);
+                  if (tool) event('tool-finish', {id: block.tool_use_id, name: tool.name, success: !block.is_error});
+                  if (tool && !block.is_error) event('tool', {tool});
+                }
+              }
             }
             if (terminal && (terminal.subtype !== 'success' || terminal.is_error)) {
               const details = (terminal.errors ?? []).join(' ');
@@ -143,7 +197,7 @@ export async function createSessionProvider(ctx, provider, options, dependencies
             }
             if (!terminal || !terminal.result?.trim()) throw fail('Claude 未返回有效结果');
             update({turns: (state?.turns ?? 0) + 1});
-            return result(terminal.result.slice(0, 16000));
+            return result(completeOutput(terminal.result));
           };
         }
       } catch (error) {
@@ -186,6 +240,9 @@ export async function openCodexSession({request, config, options, previous, sign
   child.stdout.pipe(framed);
   let threadId, turnId, completion, pendingTurn, answer, partial, unphased, compactionSeen = false;
   let turns = previous?.turns ?? 0;
+  const streamedItems = new Set();
+  const toolName = item => item?.type === 'mcpToolCall' ? `${item.server}/${item.tool}`
+    : item?.type === 'commandExecution' ? 'shell' : item?.type === 'fileChange' ? 'file-change' : '';
   const operation = options.continuity.operation;
   function matchTurn(id) {
     if (!idValid(id)) throw fail('Codex turn ID 无效');
@@ -197,6 +254,19 @@ export async function openCodexSession({request, config, options, previous, sign
     try {
       if (p.threadId !== threadId || !completion) return;
       if (method === 'turn/started') {matchTurn(p.turn?.id); return;}
+      if (method === 'item/agentMessage/delta' && matchTurn(p.turnId) && typeof p.delta === 'string') {
+        streamedItems.add(p.itemId); hooks.event('text', {text: p.delta}); return;
+      }
+      if (['item/reasoning/textDelta', 'item/reasoning/summaryTextDelta'].includes(method) && matchTurn(p.turnId)) {
+        hooks.event('activity', {phase: 'thinking'}); return;
+      }
+      if (['item/commandExecution/outputDelta', 'item/mcpToolCall/progress', 'item/fileChange/outputDelta'].includes(method) && matchTurn(p.turnId)) {
+        hooks.event('activity', {phase: 'tool-input'}); return;
+      }
+      if (method === 'item/started' && matchTurn(p.turnId)) {
+        const name = toolName(p.item);
+        if (name) hooks.event('tool-start', {id: p.item.id, name});
+      }
       if (method === 'thread/tokenUsage/updated') {
         const usage = p.tokenUsage;
         if (Number.isSafeInteger(usage?.last?.totalTokens)) hooks.event('usage', {tokens: usage.last.totalTokens});
@@ -204,9 +274,20 @@ export async function openCodexSession({request, config, options, previous, sign
       }
       if (method === 'item/completed' && matchTurn(p.turnId)) {
         const item = p.item;
+        const name = toolName(item);
+        if (name) hooks.event('tool-finish', {id: item.id, name,
+          success: item.type === 'commandExecution' ? item.exitCode === 0 : item.status === 'completed'});
+        if (item?.type === 'mcpToolCall' && item.status === 'completed') {
+          const tool = toolEvidence(`${item.server}/${item.tool}`, item.arguments); if (tool) hooks.event('tool', {tool});
+        }
+        if (item?.type === 'commandExecution' && item.exitCode === 0) {
+          const tool = toolEvidence('shell', {command: typeof item.command === 'string' ? item.command : ''}); if (tool) hooks.event('tool', {tool});
+        }
         if (item?.type === 'contextCompaction') {compactionSeen = true; hooks.compacted();}
         if (item?.type === 'agentMessage' && typeof item.text === 'string') {
-          const text = item.text.slice(0, 16000);
+          const text = completeOutput(item.text);
+          if (!streamedItems.has(item.id)) hooks.event('text', {text});
+          streamedItems.delete(item.id);
           if (item.phase === 'final_answer') answer = text;
           else if (item.phase === 'partial_answer') partial = text;
           else if (item.phase == null) unphased = text;
@@ -235,7 +316,8 @@ export async function openCodexSession({request, config, options, previous, sign
     never: {approvalPolicy: 'never'},
     'approve-for-me': {approvalPolicy: 'on-request', approvalsReviewer: 'auto_review', sandbox: 'workspace-write'},
     'dangerously-bypass-approvals-and-sandbox': {approvalPolicy: 'never', sandbox: 'danger-full-access'},
-  }[config.permissionMode ?? 'never'];
+  }[options.writeAccess && grantsFullWriteAccess(options.permissionContext)
+    ? 'dangerously-bypass-approvals-and-sandbox' : config.permissionMode ?? 'never'];
   if (!permission) throw fail('不支持的 Codex 权限模式');
   const opened = await rpc(previous ? 'thread/resume' : 'thread/start', {
     cwd: request.cwd, ...permission, ...(options.model || config.model ? {model: options.model || config.model} : {}),
@@ -266,6 +348,6 @@ export async function openCodexSession({request, config, options, previous, sign
     const output = answer ?? partial ?? unphased;
     if (!output?.trim()) throw fail('Codex 未返回有效答案');
     hooks.update({turns: ++turns});
-    return result(output);
+    return result(completeOutput(output));
   };
 }
