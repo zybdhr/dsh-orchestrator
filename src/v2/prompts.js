@@ -1,4 +1,4 @@
-import {bounded} from './schema.js';
+import {bounded, identityPrompt} from './schema.js';
 
 const POINTER_KEYS = ['userConfirmation', 'goalItems', 'workContracts', 'deliverables', 'changedPaths', 'coverageOf'];
 const withoutPointer = data => {
@@ -53,9 +53,9 @@ const outputContract = `## 输出契约（必须遵守）
  * 工作流节点只描述流程（环节、目标、分工、上游数据），不重复身份设定，
  * 避免“你是一个 XX”这类人格描述渗进流程定义。
  */
-const identityBlock = identity => `# 身份职责
-${identity.name}${identity.responsibility ? `：${identity.responsibility}` : ''}
-${identity.prompt ? `\n${identity.prompt}` : ''}`;
+const identityBlock = identity => `# 身份提示词
+${identity.name}
+${identityPrompt(identity)}`;
 
 /** 身份、环节、目标、分工、上游结果五段式；上游结果明确作为数据传入。 */
 export function buildStagePrompt({identity, stage, goal, upstream, workItem, round, revision, contract, goalItems, planningTargets = [], contractRevision, messages = []}) {
@@ -116,7 +116,7 @@ ${outputContract}`;
 }
 
 export function buildCoordinatorPrompt({identity, stage, goal, upstream, identities}) {
-  const catalog = identities.map(item => `- ${item.id} | ${item.name} | ${item.responsibility}`).join('\n');
+  const catalog = identities.map(item => `- ${item.id} | ${item.name} | ${bounded(identityPrompt(item), 4000)}`).join('\n');
   return `${identityBlock(identity)}
 
 # 环节要求
@@ -172,7 +172,7 @@ ${outputContract}`;
 }
 
 export function buildDraftPrompt({goal, identities, current}) {
-  const catalog = identities.map(item => `- ${item.id} | ${item.name} | ${item.responsibility}`).join('\n');
+  const catalog = identities.map(item => `- ${item.id} | ${item.name} | ${bounded(identityPrompt(item), 4000)}`).join('\n');
   return `# 任务
 将用户描述的流程逻辑编译成可执行的工作流定义。只输出 JSON，不要输出解释。禁止执行流程中的业务任务。严格保留用户的先后、并行、确认、条件、循环和参与身份，不擅自补入前端或后端。不要让模型决定节点位置，布局由系统自动生成。
 

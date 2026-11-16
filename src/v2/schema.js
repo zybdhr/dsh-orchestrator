@@ -1,7 +1,7 @@
 import {EFFORTS, normalizeModelsConfig} from '../native-models.js';
 import {normalizeContract} from './quality.js';
 
-export const LIMITS = Object.freeze({name: 200, prompt: 16000, text: 8000, nodes: 64, edges: 128, branches: 8, bindings: 8, duties: 2000, output: 16000});
+export const LIMITS = Object.freeze({name: 200, prompt: 24000, text: 8000, nodes: 64, edges: 128, branches: 8, bindings: 8, duties: 2000, output: 16000});
 export const MODEL_BACKENDS = Object.freeze(['dsh', 'codex', 'claude-code']);
 export const NODE_TYPES = Object.freeze(['start', 'stage', 'condition', 'join', 'loop', 'end']);
 export const NODE_STATES = Object.freeze(['pending', 'running', 'waiting', 'completed', 'skipped', 'blocked', 'failed', 'interrupted', 'cancelled']);
@@ -54,18 +54,29 @@ export function normalizePreset(value) {
   return preset;
 }
 
+export function identityPrompt(identity) {
+  const responsibility = String(identity?.responsibility ?? '').trim();
+  const prompt = String(identity?.prompt ?? '').trim();
+  if (!responsibility || prompt.includes(responsibility)) return prompt;
+  if (!prompt || responsibility.includes(prompt)) return responsibility;
+  return `${responsibility}\n\n${prompt}`;
+}
+
 export function normalizeIdentity(input, previous) {
   assert(input && typeof input === 'object' && !Array.isArray(input), '身份必须为对象');
   const id = input.id ?? previous?.id;
   assert(id === undefined || safeId(id), '身份 id 无效');
   const name = plainText(input.name ?? previous?.name ?? '', LIMITS.name, '身份名称', {required: true}).trim();
-  const responsibility = plainText(input.responsibility ?? previous?.responsibility ?? '', 4000, '身份职责', {required: true}).trim();
-  const prompt = plainText(input.prompt ?? previous?.prompt ?? '', LIMITS.prompt, '身份预设提示词');
+  const content = input.responsibility !== undefined
+    ? identityPrompt({responsibility: plainText(input.responsibility, 4000, '身份提示词'),
+      prompt: plainText(input.prompt ?? previous?.prompt ?? '', LIMITS.prompt, '身份提示词')})
+    : input.prompt ?? identityPrompt(previous);
+  const prompt = plainText(content, LIMITS.prompt, '身份提示词', {required: true}).trim();
   const model = normalizeModel(input.model ?? previous?.model, `身份 ${name} 模型`);
   const tools = normalizeTools(input.tools ?? previous?.tools);
   const preset = normalizePreset(input.preset ?? previous?.preset ?? '');
   const at = now();
-  return {version: 2, id: id ?? cryptoRandomId(), name, responsibility, prompt, model, preset, tools,
+  return {version: 2, id: id ?? cryptoRandomId(), name, prompt, model, preset, tools,
     createdAt: previous?.createdAt ?? at, updatedAt: at};
 }
 
@@ -574,7 +585,7 @@ export function fullstackIdentities(existing = []) {
     const base = existing.find(item => item.name.includes(keyword)) ?? existing[0];
     const tools = normalizeTools(base?.tools);
     tools.claude.access = write ? 'write' : 'read';
-    return normalizeIdentity({id: `fullstack_${role}`, name, responsibility: prompt, prompt,
+    return normalizeIdentity({id: `fullstack_${role}`, name, prompt,
       model: base?.model ?? {backend: 'dsh'}, tools});
   });
 }

@@ -30,7 +30,8 @@ test('原生 Agent 适配在 setup 阶段固定提示词与工具作用域', asy
   const {ctx, log} = fixture();
   const driver = new NativeAgentDriver(ctx);
   assert.equal(driver.available, true);
-  const result = await driver.call({prompt: '执行环节任务', identity: {prompt: '身份职责'}, target: {provider: 'provider-a', model: 'model-a'},
+  const result = await driver.call({prompt: '# 身份职责\n旧快照中的身份职责\n\n# 环节要求\n执行环节任务',
+    identity: {responsibility: '旧快照中的身份职责'}, target: {provider: 'provider-a', model: 'model-a'},
     tools: ['read'], cwd: '/tmp/project'});
   const created = log.find(item => item.kind === 'create');
   assert(created.options.sessionId);
@@ -39,7 +40,7 @@ test('原生 Agent 适配在 setup 阶段固定提示词与工具作用域', asy
   const sections = [], restrict = [], guards = [];
   created.options.setup({systemPrompt: {section: value => sections.push(value)},
     tools: {schemas: () => [{name: 'read'}, {name: 'write'}, {name: 'bash'}], restrict: value => restrict.push(value), guard: fn => guards.push(fn)}});
-  assert.deepEqual(sections, [{name: 'dsho-identity', order: 60, text: '身份职责'}]);
+  assert.deepEqual(sections, [{name: 'dsho-identity', order: 60, text: '旧快照中的身份职责'}]);
   assert.deepEqual(restrict, [{deny: ['write', 'bash']}]);
   assert.equal(guards[0]({name: 'read'}), undefined);
   assert.match(guards[0]({name: 'write'}), /只读工作项不能使用该写文件工具/);
@@ -49,6 +50,8 @@ test('原生 Agent 适配在 setup 阶段固定提示词与工具作用域', asy
   assert.equal(result.sessionId, 'sess-1');
   assert.equal(result.provider ?? created.options.agentOptions.provider, 'provider-a');
   assert.equal(result.model ?? created.options.agentOptions.model, 'model-a');
+  assert.equal(log.find(item => item.kind === 'send').text, '# 环节要求\n执行环节任务',
+    '旧快照身份提示词进入 system prompt 后应从用户消息中移除');
   assert(log.some(item => item.kind === 'dispose'));
 });
 

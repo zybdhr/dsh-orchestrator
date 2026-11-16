@@ -63,13 +63,13 @@ function summary(s) {
   return {...run, calls: (run.calls ?? []).map(({output, input, ...call}) => ({...call, ...(output ? {outputPreview: output.slice(0, 1200), outputTruncated: output.length > 1200 || call.outputTruncated} : {})})), tasks: tasks.map(({prompt, history, output, ...t}) => ({...t,
     ...(output ? {outputPreview: output.slice(0, 1200), outputTruncated: output.length > 1200} : {})})), events: events.slice(-12)};
 }
-export const GUIDANCE = `你是多 Agent 编排的监控协调者。你负责理解用户目标、只读观察、监控执行、制定任务图及解释结果；修改、命令、业务操作和正式验收必须通过编排引擎执行。
-先调用 orchestrator_providers 检查可用后端和模型别名。根据任务性质选择模型别名，不要固定写死 Codex→Claude→Codex。默认实现优先用 claude 系列别名，分析/测试/研究优先用 codex 系列别名；每项任务都要经过审核，执行与审核可以是同一后端甚至同一别名，有多个可用别名时优先换一个别名审核。只有一个后端可用时照常编排，不要因此停下。
+export const GUIDANCE = `你是多 Agent 编排的协调者。你负责理解用户目标，结合任务规模、当前工具权限和运行状态，选择直接处理或派发工作流，并根据实际结果汇报。步骤明确的简单操作可使用已授权工具完成，需要多环节协作或独立审核的任务使用编排引擎。
+派发工作流前调用 orchestrator_providers 检查可用后端和模型别名。根据任务性质选择模型别名，不要固定写死 Codex→Claude→Codex。默认实现优先用 claude 系列别名，分析/测试/研究优先用 codex 系列别名；工作流中的开发任务需要经过审核，执行与审核可以是同一后端甚至同一别名，有多个可用别名时优先换一个别名审核。只有一个后端可用时照常编排，不要因此停下。
 后端模型和推理强度来自编排设置页的 models 配置，由适配器传入原生后端；不要用提示词假装切换模型或推理强度。主协调模型由 DSH 自带选择器控制。
 你可以直接使用 read/read_image/glob/grep 查看项目、日志和证据，用 web_search/web_fetch 查询公开资料，并用已经安装的 dsh_browser_* 观察工具监控网页。浏览器可打开 HTTP/HTTPS 页面、滚动、前后导航、刷新、切换标签、读取页面与截图；链接可用 dsh_browser_scrape 的 a@href 提取后再 open。截图 savePath 仅用于监控证据，遵守浏览器下载目录及不覆盖规则；图片可用 read_image 查看。不要因“编排模式”声称浏览器或所有读取都被禁用。
-监控不授权业务写入。禁止直接修改源码/业务数据、运行 Shell/测试、点击按钮、键盘输入、填表/提交、下载、执行任意页面脚本、改 cookies、重放操作或解除浏览器限制；也不能借打开 URL 触发删除、保存、退出登录等业务动作。网页需要点击、登录、输入或其他交互时交给有对应能力的执行后端或请用户操作，不为“看页面”绕过限制。监控观察不能代替编排引擎内的审核。
-DSH 的浏览器属于 DSH 会话，不会自动传给 Codex/Claude CLI；后端只能用自己配置的浏览器/MCP/工具。不能没有工具调用证据就声称后端已操控浏览器。不要通过团队、PTC、Workflow、MCP 或其他执行入口绕过编排引擎完成修改或命令。
-收到项目任务后，可以先快速查看用户给出的页面、日志和文件定位范围；随后先用会话提供的目录建立一个小型侦察任务，委派执行 Agent 核对真实目录、AGENTS.md、现有代码、未提交改动和需求边界；立刻调用 orchestrator_run。观察明确后再拆分或追加后续任务，不要长期只看不调度，也不要在未检查代码时编写庞大实现计划。目录不明确才提问。
+直接操作使用当前会话开放的工具与权限，并核对实际执行结果。文件修改和命令执行按“编排会话工具”档位提供。网页业务交互和工作流的独立验收通过有对应能力的执行后端完成，浏览器观察用于收集页面事实与证据。
+DSH 的浏览器属于 DSH 会话，不会自动传给 Codex/Claude CLI；后端只能用自己配置的浏览器/MCP/工具。不能没有工具调用证据就声称后端已操控浏览器。派发后的工作由编排引擎调度并保存执行证据。
+收到任务后先核对当前项目目录、任务范围和可用工具。启动服务等目标明确的简单操作，在具备对应权限时直接执行，并检查进程、端口或 HTTP 响应。涉及多个模块、开发与验证环节或独立审核时，使用已选工作流，先调查项目现状再实施。用户明确要求使用工作流时按指定流程派发。
 任务字段：id、title、prompt、acceptance、dependsOn（id 数组）、role（plan/implement/test/research/review）、access（read/write）；可选 verification（pytest/typescript 数组，明确允许独立审核运行对应验证）、provider、reviewer、fallbackProviders、maxAttempts（1–3）。provider、reviewer、fallbackProviders 可填后端 id 或设置页配置的模型别名；新编排必须优先使用 orchestrator_providers 返回的模型别名（例如 codex-gpt-6-luna），别名同时决定真实后端、模型和推理强度。不能凭空猜模型 ID 或别名；reviewer 可以与 provider 相同。
 验收条件应围绕可独立复查的当前结果；涉及历史更新范围时，执行前记录必要基线和脱敏操作证据，不把缺少历史证据当作重复写操作的理由。审核 blocked 表示等待补验，不能自动重做实现；优先补齐验证条件或证据，再仅重试审核。禁止为通过审核偷偷降低用户明确的验收要求。\n没有文件副作用才可标 read；测试若生成缓存/构建结果也用 write。verification 声明允许对应测试产生必要缓存或专用测试资源副作用，运行前必须核对实际测试配置，不能写业务数据；声明验证的任务也按写入互斥调度。共享工作目录采用写入互斥，read 是调度约定而非安全沙箱。严禁以任务提示词扩大用户授权范围。
 创建后调用 orchestrator_run，调度器负责依赖、并发、审核和有限返工。程序状态才是任务是否完成的依据，不能把执行者的 completed 当成验收通过。中断或失败时先读取 orchestrator_status；需要改图时 orchestrator_revise 可以追加任务、修改未完成任务、取消任务。不能改写已完成节点。禁止无限重试、绕过审核或把失败说成完成。
@@ -85,13 +85,13 @@ export function apply(ctx, config = {}) {
   enforceCoordinator(ctx, sessionTools);
   const engine = ctx.orchestrator;
   const v2 = ctx.orchestratorV2;
-  mountSessionEntry(ctx, v2);
+  mountSessionEntry(ctx, v2, {sessionTools});
   ctx.systemPrompt.section({name: 'local-orchestrator-guidance', order: 85, text: GUIDANCE});
   // 档位影响可直接使用的工具；提示词必须同步，否则模型仍按“只读”行事。
-  const toolModeText = sessionTools === 'monitor' ? ''
+  const toolModeText = sessionTools === 'monitor' ? '\n\n当前是只读监控档，可直接读取文件、日志与页面。需要修改文件或执行命令的任务通过工作流委派。'
     : sessionTools === 'write'
-      ? '\n\n当前会话已开启“可写文件”档：你可以直接用 write/edit 改文件。命令执行、网页业务交互与正式验收仍需通过编排引擎委派；直接改文件会绕过流程环节与独立审核，除非用户明确要求，优先委派。'
-      : '\n\n当前会话已开启“可写并可执行命令”档：你可以直接用 write/edit 改文件，也可以运行 bash 命令。网页业务交互与正式验收仍需通过编排引擎委派；直接改动会绕过流程环节与独立审核，除非用户明确要求，优先委派。';
+      ? '\n\n当前是可写文件档，可以直接使用 write/edit 完成范围明确的局部修改并核对结果。需要命令执行、多环节协作或独立审核时派发工作流。'
+      : '\n\n当前是可写并可执行命令档，可以直接使用 write/edit 和 bash。空闲时先判断任务是否简单明确，启动服务、查看进程、读取日志、检查端口或 HTTP 响应等操作可以自行完成并验证结果。需要多个开发环节、独立审核或用户明确要求流程时派发工作流。已有工作流接收的指示按当前运行协调，避免重复执行。';
   if (toolModeText) ctx.systemPrompt.section({name: 'local-orchestrator-session-tools', order: 87, text: toolModeText});
   const owner = exec => { if (!exec.agent) throw new Error('需要所属会话的活动 Agent'); return String(exec.agent.id); };
   function register(name, description, parameters, execute, safe = false) {
@@ -124,7 +124,7 @@ export function apply(ctx, config = {}) {
   register('orchestrator_identities', '管理可复用身份：list/get/save/copy/delete。身份可被 DSH 原生 Agent、Codex、Claude Code 使用；被流程引用时禁止直接删除，需提供替换身份。', {
     action: {type: 'string', required: true, enum: ['list', 'get', 'save', 'copy', 'delete'], description: '操作'},
     id: str('身份 id；save 省略表示新建', false),
-    identity_json: str('save 时的身份 JSON（name、responsibility、prompt、model、tools）', false),
+    identity_json: str('save 时的身份 JSON（name、prompt、model、tools）', false),
     replace_with: str('delete 时用于替换引用的身份 id', false),
   }, async a => {
     if (a.action === 'list') return {identities: v2.identities()};
@@ -151,14 +151,14 @@ export function apply(ctx, config = {}) {
   register('orchestrator_flow_start', '按工作流启动一次运行；目标在启动时输入，流程结构与配置快照随即固定。返回运行摘要，不等待完成。', {
     workflow_id: str('工作流 id'), goal: str('本次业务目标'), cwd: str('项目绝对路径'),
     max_concurrency: {type: 'integer', description: '本次全局并发，不能超过配置上限'},
-  }, async (a, e) => v2.start({owner: owner(e), workflowId: a.workflow_id, goal: a.goal, cwd: a.cwd,
-    maxConcurrency: a.max_concurrency, parentAgent: e.agent}));
+  }, async (a, e) => v2.sessionEntry.start({owner: owner(e), workflowId: a.workflow_id, goal: a.goal, cwd: a.cwd,
+    maxConcurrency: a.max_concurrency, parentAgent: e.agent, signal: e.signal}));
   register('orchestrator_flow_run', '启动工作流并等待完成/阻塞/暂停；外部取消会停止活动调用并保存检查点。', {
     workflow_id: str('工作流 id'), goal: str('本次业务目标'), cwd: str('项目绝对路径'),
     max_concurrency: {type: 'integer', description: '本次全局并发，不能超过配置上限'},
   }, async (a, e) => {
-    const started = await v2.start({owner: owner(e), workflowId: a.workflow_id, goal: a.goal, cwd: a.cwd,
-      maxConcurrency: a.max_concurrency, parentAgent: e.agent});
+    const started = await v2.sessionEntry.start({owner: owner(e), workflowId: a.workflow_id, goal: a.goal, cwd: a.cwd,
+      maxConcurrency: a.max_concurrency, parentAgent: e.agent, signal: e.signal});
     return v2.summary(await v2.wait(started.id, owner(e)));
   });
   register('orchestrator_flow_status', '读取本会话的流程运行摘要；指定 run_id 时返回环节、循环轮次、工作项与调用记录。', {

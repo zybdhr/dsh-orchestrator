@@ -36,12 +36,21 @@ test('会话设计工具可管理身份并发布引用新身份的工作流', as
   let tool;
   mountDesignTool({tools: {register(value) {tool = value;}}}, service);
   const invoke = async args => JSON.parse(await tool.execute(args, {agent: {id: 'session'}}));
-  const input = {action: 'create_identity', identity_json: JSON.stringify({name: '测试员', responsibility: '测试'})};
+  const input = {action: 'create_identity', identity_json: JSON.stringify({name: '测试员', prompt: '根据验收条件检查实现并记录证据'})};
   const {identity} = await invoke(input);
   assert.equal((await invoke(input)).identity.id, identity.id);
+  assert.equal(identity.prompt, '根据验收条件检查实现并记录证据');
+  assert.equal(Object.hasOwn(identity, 'responsibility'), false);
   const copy = await invoke({action: 'copy_identity', identity_id: identity.id});
-  await invoke({action: 'update_identity', identity_id: identity.id, identity_json: '{"name":"验证员"}'});
-  assert.equal((await invoke({action: 'catalog'})).identities[0].name, '验证员');
+  const updated = await invoke({action: 'update_identity', identity_id: identity.id,
+    identity_json: '{"name":"验证员","prompt":"核对验收条件，复现失败并记录证据"}'});
+  assert.equal(updated.identity.name, '验证员');
+  assert.equal(updated.identity.prompt, '核对验收条件，复现失败并记录证据');
+  assert.equal(Object.hasOwn(updated.identity, 'responsibility'), false);
+  const catalogIdentity = (await invoke({action: 'catalog'})).identities[0];
+  assert.equal(catalogIdentity.name, '验证员');
+  assert.equal(catalogIdentity.prompt, updated.identity.prompt);
+  assert.equal(Object.hasOwn(catalogIdentity, 'responsibility'), false);
   const draft = await invoke({action: 'new', workflow_json: JSON.stringify({
     name: '测试流程',
     nodes: [{id: 'check', type: 'stage', title: '验证', identities: [{identityId: identity.id, access: 'read'}]},

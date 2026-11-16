@@ -32,7 +32,7 @@ export function mountRoutes(ctx, engine, v2) {
             const ids = new Set([...(node.identities ?? []).map(binding => binding.identityId),
               node.coordinatorIdentityId, node.summaryIdentityId]);
             const identities = v2.identities().filter(identity => ids.has(identity.id))
-              .map(({id, name, responsibility, prompt}) => ({id, name, responsibility, prompt}));
+              .map(({id, name, prompt}) => ({id, name, prompt}));
             return send(res, 200, {identities});
           }
           const identities = draft ? v2.identities().map(({id, name}) => ({id, name})) : [];

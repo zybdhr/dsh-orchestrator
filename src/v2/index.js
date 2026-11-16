@@ -3,7 +3,7 @@ import {join, isAbsolute} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {V2Store, STORE_VERSION, LIMITS} from './store.js';
 import {assert, bounded, clone, collaborationWorkflow, compileWorkflow, defaultWorkflow, dynamicWorkflow, fullstackWorkflow, fullstackIdentities, legacyIdentities, now, normalizeIdentity,
-  normalizeModel, normalizeTools, parseStructured, validateWorkflow, workflowNodeShortTitle} from './schema.js';
+  identityPrompt, normalizeModel, normalizeTools, parseStructured, validateWorkflow, workflowNodeShortTitle} from './schema.js';
 import {NativeAgentDriver, probeNative} from './native.js';
 import {BackendHub, resolveExecutionMode} from './backends.js';
 import {RunEngine} from './runner.js';
@@ -38,6 +38,11 @@ export class OrchestratorV2 {
     this.config = this.loadConfig();
     this.engine = new RunEngine(this);
     this.seed();
+    const identities = this.store.identitiesDoc().items;
+    if (identities.some(identity => Object.hasOwn(identity, 'responsibility'))) {
+      this.store.saveIdentities(identities.map(({responsibility, ...identity}) =>
+        ({...identity, prompt: identityPrompt({...identity, responsibility})})));
+    }
     const templates = this.store.workflowsDoc();
     let addedShortTitles = false;
     for (const workflow of templates.items) {

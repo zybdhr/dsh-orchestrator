@@ -55,7 +55,7 @@ export function mountDesignTool(ctx, service) {
       revision: {type: 'string', description: '读取到的草稿版本。首次创建时省略'},
       workflow_id: {type: 'string', description: 'open 或 delete_workflow 使用的工作流 ID'},
       workflow_json: {type: 'string', description: 'new 或 save 使用的完整工作流 JSON'},
-      identity_json: {type: 'string', description: '身份 JSON，包含 name、responsibility、prompt、model、preset、tools。更新时可只传需要修改的字段'},
+      identity_json: {type: 'string', description: '身份 JSON，包含 name、prompt、model、preset、tools。更新时可只传需要修改的字段'},
       identity_id: {type: 'string', description: '读取、更新、复制或删除的身份 ID'},
       replace_with: {type: 'string', description: '删除被引用的身份时，用于替换引用的身份 ID'},
       template_kind: {type: 'string', enum: ['default', 'dynamic', 'collaboration', 'fullstack'], description: '载入的模板'},
@@ -81,7 +81,7 @@ export function mountDesignTool(ctx, service) {
         const changes = JSON.parse(args.identity_json);
         if (!changes || typeof changes !== 'object' || Array.isArray(changes)) throw new Error('身份必须为对象');
         const updated = service.saveIdentity({...changes, id: identity.id});
-        const changedFields = ['name', 'responsibility', 'prompt', 'model', 'preset', 'tools']
+        const changedFields = ['name', 'prompt', 'model', 'preset', 'tools']
           .filter(field => JSON.stringify(identity[field]) !== JSON.stringify(updated[field]));
         return JSON.stringify({identity: updated, changedFields});
       }
@@ -90,14 +90,14 @@ export function mountDesignTool(ctx, service) {
         const input = JSON.parse(args.identity_json);
         if (input?.id !== undefined) throw new Error('创建身份时请省略 ID');
         const candidate = normalizeIdentity(input);
-        const configuration = ({name, responsibility, prompt, model, preset, tools}) =>
-          JSON.stringify([name, responsibility, prompt, model, preset, tools]);
+        const configuration = ({name, prompt, model, preset, tools}) =>
+          JSON.stringify([name, prompt, model, preset, tools]);
         const expected = configuration(candidate);
         const existing = service.identities().find(identity => configuration(identity) === expected);
         return JSON.stringify({identity: existing ?? service.saveIdentity(candidate), created: !existing});
       }
       if (args.action === 'catalog') return JSON.stringify({
-        identities: service.identities().map(({id, name, responsibility}) => ({id, name, responsibility})),
+        identities: service.identities().map(({id, name, prompt}) => ({id, name, prompt})),
         workflows: service.workflows().map(({id, name}) => ({id, name})),
         templates: ['default', 'dynamic', 'collaboration', 'fullstack'],
       });
@@ -130,7 +130,7 @@ export const workflowDesignSkill = {
   description: '在普通会话中创建、检查或多轮修改工作流，并在画布中预览和发布。',
   source: 'bundled',
   content: `先调用 orchestrator_workflow_design 的 read 查看本会话草稿，再用 catalog 获取可用身份、已有流程和模板。用户指定已有工作流时用 open 导入，指定模板时用 load_template 创建新草稿。从空白开始时用 new 提交新的工作流定义。
-用户要求新增身份时，用 create_identity 将名称、职责和所需配置保存到身份库，再把返回的 identity.id 填入对应节点。名称和职责分别使用 name 和 responsibility。按用户要求配置模型、预设和工具权限，未指定时使用默认配置。
+用户要求新增身份时，用 create_identity 将名称、身份提示词和所需配置保存到身份库，再把返回的 identity.id 填入对应节点。名称和身份提示词分别使用 name 和 prompt。按用户要求配置模型、预设和工具权限，未指定时使用默认配置。
 使用 get_identity 查看身份配置及引用，使用 update_identity 或 copy_identity 修改或复制。按用户要求使用 delete_identity 或 delete_workflow 删除指定对象。删除被引用的身份时，可按用户指定的替代身份传入 replace_with。
 用 save 保存完整工作流 JSON，并附上 read 返回的 revision。只改动用户要求的部分，保留其余节点、连线、配置及 ID。遇到版本冲突时重新读取并检查用户本轮意图与新版本是否冲突。用户要求撤销上一轮时用 undo。
 保存后调用 validate。说明本轮改动及需要补充的配置。创建或修改草稿后，以及用户要求预览时，调用 preview 自动打开当前会话右侧的只读工作流画布。按用户明确要求调用 publish，并传入当前 revision。

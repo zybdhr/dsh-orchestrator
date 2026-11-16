@@ -1,9 +1,9 @@
 import {randomUUID} from 'node:crypto';
-import {assert, bounded} from './schema.js';
+import {assert, bounded, identityPrompt} from './schema.js';
 import {DSH_WRITE_TOOLS, dshAllowedTools, toolEvidence} from '../tool-evidence.js';
 
 /**
- * 去掉提示词开头的身份职责段。
+ * 去掉提示词开头的身份提示词段。
  * 原生后端的身份提示词已作为独立 system prompt 段挂载，用户消息里再带一次就是重复注入；
  * 这里只保留流程内容（环节、目标、分工、上游数据）。
  * @param prompt 编排器组装好的完整提示词。
@@ -11,9 +11,10 @@ import {DSH_WRITE_TOOLS, dshAllowedTools, toolEvidence} from '../tool-evidence.j
  */
 export function stripIdentitySection(prompt) {
   const text = String(prompt ?? '');
-  const start = text.indexOf('# 身份职责');
+  const start = text.search(/^# 身份(?:提示词|职责)\s*$/m);
   if (start < 0) return text;
-  const next = text.indexOf('\n# ', start + 1);
+  const stage = text.indexOf('\n# 环节要求', start + 1);
+  const next = stage >= 0 ? stage : text.indexOf('\n# ', start + 1);
   return next < 0 ? '' : text.slice(next + 1).replace(/^\n+/, '');
 }
 
@@ -208,7 +209,7 @@ export class NativeAgentDriver {
       this.remember(visible);
       // 身份提示词作为独立 system prompt 段挂载；因此下面的用户消息只保留流程内容，
       // 不再重复身份设定（见 stripIdentitySection）。
-      if (identity?.prompt) agentCtx.systemPrompt.section({name: 'dsho-identity', order: 60, text: identity.prompt});
+      if (identityPrompt(identity)) agentCtx.systemPrompt.section({name: 'dsho-identity', order: 60, text: identityPrompt(identity)});
       const deny = visible.map(item => item.name).filter(name => !allowed.has(name));
       if (deny.length) agentCtx.tools.restrict({deny});
       agentCtx.tools.guard(({name}) => allowed.has(name) ? undefined
@@ -243,7 +244,7 @@ export class NativeAgentDriver {
       try {
         assert(!signal?.aborted, '运行已取消');
         // 身份提示词已挂在 system prompt 段上，用户消息只发流程内容。
-        const flowPrompt = identity?.prompt ? stripIdentitySection(prompt) : prompt;
+        const flowPrompt = identityPrompt(identity) ? stripIdentitySection(prompt) : prompt;
         agent.send({id: randomUUID(), role: 'user', content: [{type: 'text', text: flowPrompt}], source: {kind: 'user'}}, 'next-turn', true);
         await agent.whenIdle();
       } catch (error) {

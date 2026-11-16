@@ -1,12 +1,4 @@
-/**
- * 编排会话（会话里那个中转/监控 Agent）的工具档位。
- *
- * 档位由组合层的三条 Agent 预设声明（cordis.patch.yml）：
- *   orchestrator       只读监控（默认）
- *   orchestrator-write 额外放行 write/edit
- *   orchestrator-full  再额外放行 bash
- * 预设把 sessionTools 传给 dsh-local-orchestrator/tools，守卫与提示词据此放行。
- */
+/** 编排会话工具档位由插件配置选择，在 Agent 创建时同步限制工具范围和调度提示。 */
 export const SESSION_TOOL_MODES = Object.freeze(['monitor', 'write', 'full']);
 export const SESSION_TOOL_LABELS = Object.freeze({
   monitor: '只读监控',

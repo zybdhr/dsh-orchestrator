@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 
-function harness(state, {sidebar = true, hitNode = '', runEffects = false, fetchImpl, configInitialForm, identityInitialForm} = {}) {
+function harness(state, {sidebar = true, hitNode = '', runEffects = false, fetchImpl, configInitialForm, identityInitialForm,
+  setTimeoutImpl = setTimeout, clearTimeoutImpl = clearTimeout} = {}) {
   const hooks = new Map();
   const dispatched = [];
   const opened = [];
@@ -23,12 +24,12 @@ function harness(state, {sidebar = true, hitNode = '', runEffects = false, fetch
       return [values[index], value => {values[index] = typeof value === 'function' ? value(values[index]) : value;}];
     }, useRef(initial) {const [ref] = React.useState({current: initial}); return ref;}, useEffect(effect) {if (runEffects) effects.push(effect);}};
   let descriptor;
-  vm.runInNewContext(readFileSync(new URL('../src/client.js', import.meta.url), 'utf8'), {window: {__ModuleLoader__: {load: d => {descriptor = d;}}, dispatchEvent: event => dispatched.push(event), addEventListener() {}, removeEventListener() {}},
-    document: {hidden: false, elementFromPoint: () => hitNode ? {closest: () => ({dataset: {nodeId: hitNode}})} : null},
+  vm.runInNewContext(readFileSync(new URL('../src/client.js', import.meta.url), 'utf8'), {window: {__ModuleLoader__: {load: d => {descriptor = d;}}, dispatchEvent: event => dispatched.push(event), innerWidth: 1280, innerHeight: 800, addEventListener() {}, removeEventListener() {}},
+    document: {hidden: false, addEventListener() {}, removeEventListener() {}, elementFromPoint: () => hitNode ? {closest: () => ({dataset: {nodeId: hitNode}})} : null},
     CustomEvent: class {constructor(type, init) {this.type = type; this.detail = init.detail;}},
     fetch: fetchImpl ?? (() => Promise.reject(new Error('fetch not configured'))),
     AbortController: class {constructor() {this.signal = {}; } abort() {}},
-    setTimeout, clearTimeout, console});
+    setTimeout: setTimeoutImpl, clearTimeout: clearTimeoutImpl, console});
   assert.equal(descriptor.id, 'dsh-local-orchestrator');
   const plugin = descriptor.factory(name => {assert.equal(name, 'react'); return React;});
   const slots = [];
@@ -63,6 +64,13 @@ function harness(state, {sidebar = true, hitNode = '', runEffects = false, fetch
       resolved.props.ref.current = {
         clientHeight: 0,
         scrollTop: 0,
+        style: {},
+        focus() {focusedElement = resolved;},
+        getBoundingClientRect() {return {width: 180, left: 12, right: 192, top: 24, bottom: 52};},
+        showPopover() {},
+        hidePopover() {},
+        contains() {return false;},
+        scrollIntoView() {},
         querySelectorAll(selector) {
           const buttons = descendants(resolved, child => child.type === 'button' && (!selector.includes('[aria-pressed="true"]') || child.props['aria-pressed'] === true));
           return buttons.map(button => ({
@@ -70,6 +78,7 @@ function harness(state, {sidebar = true, hitNode = '', runEffects = false, fetch
             offsetHeight: 0,
             focus() {focusedElement = button;},
             click() {button.props.onClick?.();},
+            scrollIntoView() {},
           }));
         },
         querySelector(selector) {
@@ -158,6 +167,37 @@ function selectRunStage(f, title) {
   const button = f.collect(node => node.type === 'button' && node.props['aria-label'] === `查看阶段 ${title}`)[0];
   assert(button, `找不到阶段按钮：${title}`);
   button.props.onClick();
+}
+
+function findCombo(f, {label, value, within} = {}) {
+  const predicate = node => node.type === 'button' && node.props.role === 'combobox' &&
+    (!label || node.props['aria-label'] === label) && (value === undefined || String(node.props.value) === String(value));
+  return (within ? f.collect(predicate, within) : f.collect(predicate))[0];
+}
+
+function findLabelField(f, text) {
+  return f.collect(node => node.type === 'label' && node.props.children?.[0] === text)[0];
+}
+
+function openCombo(f, page, options = {}) {
+  let control = findCombo(f, options);
+  assert(control, `找不到下拉触发按钮：${options.label ?? options.within?.props?.['aria-label'] ?? '未命名下拉框'}`);
+  if (control.props['aria-expanded'] !== true) {
+    control.props.onClick();
+    f.render(page);
+    control = findCombo(f, options);
+  }
+  const menu = f.collect(node => node.props?.role === 'listbox' && node.props.id === control.props['aria-controls'])[0];
+  assert(menu, '下拉触发按钮打开对应选项列表');
+  return f.collect(node => node.type === 'button' && node.props.role === 'option', menu);
+}
+
+function chooseCombo(f, page, value, options = {}) {
+  const option = openCombo(f, page, options).find(node => String(node.props['data-value']) === String(value));
+  assert(option, `找不到下拉选项：${value}`);
+  option.props.onClick();
+  f.render(page);
+  return findCombo(f, options);
 }
 
 test('设置收敛为三个主分页，不含可用的手动运行入口', () => {
@@ -300,6 +340,14 @@ test('点击节点只查看身份、职责和产物要求，信息面板没有�
   f.node();                                        // 触发最新渲染（组件状态按路径缓存）
   const panel=f.collect(n=>n.type==='aside'&&n.props['aria-label']==='环节信息（只读）')[0];
   assert(panel);assert(f.content(panel).includes('后端 Agent'));assert(f.content(panel).includes('检查报告'));
+  assert(f.content(panel).includes('完成后 → 结束'), '流程说明仍保留在侧栏');
+  const svg=f.collect(n=>n.type==='svg'&&n.props?.['aria-label']==='SVG 工作流程')[0];
+  const canvasText=f.collect(n=>n.type==='text',svg).map(f.content).join('\n');
+  assert(canvasText.includes('后端 Agent'), '画布节点显示身份名称');
+  assert(canvasText.includes('只读'), '画布节点保留权限标记');
+  assert(!canvasText.includes('负责 Agent'));
+  assert(!canvasText.includes('分工 Agent'));
+  assert(!canvasText.includes('完成后 → 结束'), '画布节点不显示流程说明');
   assert.equal(f.collect(n=>['input','textarea','select'].includes(n.type),panel).length,0);
   assert(!f.content(panel).includes('删除节点'));
 });
@@ -519,12 +567,14 @@ test('只读画布展示简称与连线，并支持键盘导航和 Agent 详情'
   const toolbar = f.collect(node => node.props?.className === 'dsho-agent-toolbar', workspace())[0];
   assert(toolbar);
   assert.equal(f.collect(node => node.props?.className?.includes('dsho-agent-field'), toolbar).length, 4);
-  const picker = f.collect(node => node.type === 'select' && node.props['aria-label'] === '选择 Agent 实例', toolbar)[0];
+  const picker = findCombo(f, {label: '选择 Agent 实例', within: toolbar});
   assert(picker);
   assert.equal(picker.props.value, 'item-a', '默认选择当前正在运行的 Agent');
   assert.equal(f.collect(node => node.props?.['data-access'] === 'read', toolbar).length, 1);
-  const options = f.collect(node => node.type === 'option', picker);
-  assert.deepEqual(options.map(option => option.props.value), ['item-a', 'item-b', 'item-c']);
+  const options = openCombo(f, page, {label: '选择 Agent 实例'});
+  assert.deepEqual(options.map(option => option.props['data-value']), ['item-a', 'item-b', 'item-c']);
+  assert.deepEqual(options.map(option => option.props['aria-selected']), [true, false, false]);
+  assert.equal(f.collect(node => node.type === 'select').length, 0, '下拉框不生成原生 select DOM');
   const accessField = () => f.collect(node => node.props?.className === 'dsho-agent-field dsho-agent-access', workspace())[0];
   assert.equal(f.collect(node => node.props?.['data-access'] === 'read', accessField()).length, 1, '只读权限有对应标记');
   assert(!f.content(workspace()).includes('DUTY_SECRET_'));
@@ -532,21 +582,19 @@ test('只读画布展示简称与连线，并支持键盘导航和 Agent 详情'
   assert(!f.content(workspace()).includes('SECOND_PROMPT_SECRET'));
   assert(f.content(workspace()).includes('actual-model-a'));
 
-  picker.props.onChange({target: {value: 'item-b'}});
-  f.render(page);
-  let nextPicker = f.collect(node => node.type === 'select' && node.props['aria-label'] === '选择 Agent 实例')[0];
+  chooseCombo(f, page, 'item-b', {label: '选择 Agent 实例'});
+  let nextPicker = findCombo(f, {label: '选择 Agent 实例'});
   assert.equal(nextPicker.props.value, 'item-b');
   assert.equal(f.collect(node => node.props?.['data-access'] === 'write', workspace()).length, 1);
   assert.equal(f.collect(node => node.props?.['data-access'] === 'write', accessField()).length, 1, '读写权限有对应标记');
   assert(f.content(workspace()).includes('乙的初始实时文本'));
   run.calls[1].live.text = '乙的轮询后实时文本';
   f.render(page);
-  nextPicker = f.collect(node => node.type === 'select' && node.props['aria-label'] === '选择 Agent 实例')[0];
+  nextPicker = findCombo(f, {label: '选择 Agent 实例'});
   assert.equal(nextPicker.props.value, 'item-b', '轮询重渲染保留所选 Agent');
   assert(f.content(workspace()).includes('乙的轮询后实时文本'));
 
-  nextPicker.props.onChange({target: {value: 'item-c'}});
-  f.render(page);
+  chooseCombo(f, page, 'item-c', {label: '选择 Agent 实例'});
   assert.equal(f.collect(node => node.props?.['data-access'], accessField()).length, 0, '未记录权限时不显示读写权限标记');
   assert(f.content(accessField()).includes('未记录'), '未记录权限显示明确状态');
 
@@ -598,13 +646,13 @@ test('循环轮次选择显示对应历史输出', () => {
   f.render(page);
   selectRunStage(f, '返工循环');
   let text = f.render(page);
-  let roundPicker = f.collect(node => node.type === 'select' && node.props?.['aria-label'] === '选择执行轮次')[0];
+  let roundPicker = findCombo(f, {label: '选择执行轮次'});
   assert(roundPicker);
   assert.equal(roundPicker.props.value, '', '默认显示最新的循环记录');
-  assert.deepEqual(f.collect(node => node.type === 'option', roundPicker).map(option => option.props.children[0]), ['最新记录', '第 1 轮', '第 2 轮']);
+  assert.deepEqual(openCombo(f, page, {label: '选择执行轮次'}).map(option => f.content(option.props.children[0])), ['最新记录', '第 1 轮', '第 2 轮']);
   assert(text.includes('循环最新输出'));
 
-  roundPicker.props.onChange({target: {value: '0'}});
+  chooseCombo(f, page, '0', {label: '选择执行轮次'});
   text = f.render(page);
   let roundOutput = f.collect(node => node.props?.['aria-label'] === '本轮成果')[0];
   assert(roundOutput);
@@ -612,8 +660,8 @@ test('循环轮次选择显示对应历史输出', () => {
   assert(f.content(roundOutput).includes('第一轮审核成果'));
   assert(!f.content(roundOutput).includes('第二轮实现成果'));
 
-  roundPicker = f.collect(node => node.type === 'select' && node.props?.['aria-label'] === '选择执行轮次')[0];
-  roundPicker.props.onChange({target: {value: '1'}});
+  roundPicker = findCombo(f, {label: '选择执行轮次'});
+  chooseCombo(f, page, '1', {label: '选择执行轮次'});
   f.render(page);
   roundOutput = f.collect(node => node.props?.['aria-label'] === '本轮成果')[0];
   assert(f.content(roundOutput).includes('第二轮实现成果'));
@@ -622,12 +670,29 @@ test('循环轮次选择显示对应历史输出', () => {
 
   selectRunStage(f, '实现');
   f.render(page);
-  roundPicker = f.collect(node => node.type === 'select' && node.props?.['aria-label'] === '选择执行轮次')[0];
+  roundPicker = findCombo(f, {label: '选择执行轮次'});
   assert.equal(roundPicker.props.value, '', '切换阶段后恢复最新轮次');
-  roundPicker.props.onChange({target: {value: '0'}});
+  chooseCombo(f, page, '0', {label: '选择执行轮次'});
   text = f.render(page);
   assert(text.includes('第一轮调用历史输出'));
   assert(!text.includes('第二轮调用历史输出'));
+});
+
+test('只有一个 Agent 实例时禁用实例下拉框', () => {
+  const items = [{id: 'item-only', identityId: 'agent-a', state: 'completed'}];
+  const calls = [{id: 'call-only', nodeId: 'work', itemId: 'item-only', identityId: 'agent-a', status: 'completed', output: '单个实例成果'}];
+  const {f, page} = agentProcessFixture({items, calls});
+  const trigger = findCombo(f, {label: '选择 Agent 实例'});
+  assert(trigger);
+  assert.equal(trigger.props.disabled, true);
+  assert.equal(trigger.props['aria-expanded'], false);
+  trigger.props.onClick();
+  f.render(page);
+  assert.equal(findCombo(f, {label: '选择 Agent 实例'}).props['aria-expanded'], false, '禁用的下拉框不能打开');
+  findCombo(f, {label: '选择 Agent 实例'}).props.onKeyDown({key: 'ArrowDown', preventDefault() {}});
+  f.render(page);
+  assert.equal(f.collect(node => node.props?.role === 'listbox').length, 0, '禁用的下拉框不显示选项列表');
+  assert.equal(f.collect(node => node.type === 'select').length, 0, '禁用状态由按钮表达');
 });
 
 test('结构化实时 JSON 显示摘要、Markdown 报告和工作记录，原始内容保持折叠', () => {
@@ -669,12 +734,11 @@ test('切换调用和轮询更新时原始内容仍保持折叠', () => {
   assert.notEqual(rawDetails().props.open, true);
   assert(f.visibleContent(f.collect(node => node.props?.className === 'dsho-process-output')[0]).includes('当前摘要'));
 
-  f.collect(node => node.type === 'select' && node.props['aria-label'] === '选择实例调用')[0].props.onChange({target: {value: 'call-before'}});
-  f.render(page);
+  chooseCombo(f, page, 'call-before', {label: '选择实例调用'});
   assert.notEqual(rawDetails().props.open, true);
   assert(f.visibleContent(f.collect(node => node.props?.className === 'dsho-process-output')[0]).includes('上一轮摘要'));
 
-  f.collect(node => node.type === 'select' && node.props['aria-label'] === '选择实例调用')[0].props.onChange({target: {value: 'call-live'}});
+  chooseCombo(f, page, 'call-live', {label: '选择实例调用'});
   run.calls[1].live.text = `${currentRaw} `;
   run.calls[1].live.lastActivityAt = '2026-11-09T00:01:00.000Z';
   f.render(page);
@@ -809,17 +873,23 @@ test('身份模型按原生显示名保留重复入口，强度随所选模型�
     ]}}}}};
   const f = harness(state), page = f.React.createElement(f.slots[0].component);
   f.render(page);
-  const picker = () => f.collect(n => n.type === 'select' && n.props.children.flat(Infinity).some(c => c?.props?.title === 'family-a → wire-a'))[0];
-  assert(picker());
-  assert.deepEqual(picker().props.children.flat(Infinity).filter(c => c?.props?.value).map(c => f.content(c)), ['重复名称', '重复名称', 'auto']);
-  assert.deepEqual(picker().props.children.flat(Infinity).filter(c => c?.props?.value).map(c => c.props.value), ['family-a', 'family-b', 'future-family']);
-  const effort = () => f.collect(n => n.type === 'select' && n.props.children.flat(Infinity).some(c => f.content(c) === '跟随原生默认'))[0];
-  assert.deepEqual(effort().props.children.flat(Infinity).filter(c => c?.props?.value).map(c => c.props.value), ['low', 'max']);
-  picker().props.onChange({target: {value: 'future-family'}}); f.render(page);
-  assert.equal(effort().props.value, '');
-  assert.deepEqual(effort().props.children.flat(Infinity).filter(c => c?.props?.value).map(c => c.props.value), ['high']);
-  picker().props.onChange({target: {value: 'family-b'}}); f.render(page);
-  assert(!effort(), '不支持强度的模型不提供其他模型的强度');
+  const picker = () => findCombo(f, {within: findLabelField(f, '模型')});
+  assert.equal(picker().props.value, 'family-a');
+  const modelOptions = openCombo(f, page, {within: findLabelField(f, '模型')});
+  assert.deepEqual(modelOptions.map(option => f.content(option.props.children[0])), ['沿用默认模型', '重复名称', '重复名称', 'auto']);
+  assert.deepEqual(modelOptions.map(option => option.props['data-value']), ['', 'family-a', 'family-b', 'future-family']);
+  assert.equal(modelOptions.find(option => option.props['data-value'] === 'family-a').props.title, 'family-a → wire-a');
+  const effortField = () => findLabelField(f, '推理强度');
+  assert.deepEqual(openCombo(f, page, {within: effortField()}).map(option => option.props['data-value']), ['', 'low', 'max']);
+  chooseCombo(f, page, 'future-family', {within: findLabelField(f, '模型')});
+  assert.equal(findCombo(f, {within: effortField()}).props.value, '');
+  assert.deepEqual(openCombo(f, page, {within: effortField()}).map(option => option.props['data-value']), ['', 'high']);
+  chooseCombo(f, page, 'family-b', {within: findLabelField(f, '模型')});
+  const unsupportedEffort = findCombo(f, {within: effortField()});
+  assert(unsupportedEffort, '不支持强度的模型仍说明默认强度状态');
+  const unsupportedOptions = openCombo(f, page, {within: effortField()});
+  assert.deepEqual(unsupportedOptions.map(option => option.props['data-value']), ['']);
+  assert(f.content(unsupportedOptions[0]).includes('未报告可选强度'));
 });
 
 test('用户确认窗口展示真实成果与补充意见，等待时没有普通恢复入口', () => {
@@ -873,13 +943,18 @@ test('侧栏协作消息将对象和 JSON 字符串呈现为字段，并保留 M
   assert(messages.some(node => f.collect(child => child.type === 'ul', node).length));
 });
 
-test('只读流程图保留判断菱形、汇合卡片和开始结束胶囊', () => {
+test('只读流程图保留节点标题、权限和分支循环参数，并精简辅助说明', () => {
   const state={id:'flow',name:'标准流程图',nodes:[{id:'start',type:'start',title:'开始',x:0,y:0},
-    {id:'check',type:'condition',title:'是否通过',x:0,y:200,sourceId:'work',branches:[{id:'yes',label:'通过'},{id:'no',label:'未通过'}]},
-    {id:'join',type:'join',title:'汇合',x:0,y:400},{id:'end',type:'end',title:'结束',x:0,y:600}],edges:[],workflows:[],identities:[],runs:[],config:{},tools:{items:[]},capabilities:[],
+    {id:'check',type:'condition',title:'是否通过',x:0,y:150,sourceId:'work',branches:[{id:'yes',label:'通过'},{id:'no',label:'未通过'}]},
+    {id:'work',type:'stage',title:'执行阶段',x:0,y:300,identities:[{identityId:'writer',access:'write'}]},
+    {id:'dynamic',type:'stage',title:'动态执行',x:0,y:450,autoSplit:true,coordinatorIdentityId:'coordinator',maxConcurrency:3},
+    {id:'loop',type:'loop',title:'返工循环',x:0,y:600,maxIterations:4},
+    {id:'join',type:'join',title:'汇合',x:0,y:750},{id:'end',type:'end',title:'结束',x:0,y:900}],edges:[],workflows:[],
+    identities:[{id:'writer',name:'实现身份'},{id:'coordinator',name:'拆分身份'}],runs:[],config:{},tools:{items:[]},capabilities:[],
     models:{dsh:{available:false,groups:[]},cli:{aliases:[],catalog:{}}}};
   const f=harness(state),page=f.React.createElement(f.slots[0].component);f.render(page);
-  assert.equal(f.collect(n=>n.type==='polygon'&&n.props['data-shape']==='decision').length,1);
+  assert.equal(f.collect(n=>n.type==='polygon'&&n.props['data-shape']==='decision').length,2,
+    '条件和循环都保留判断菱形');
   // 汇合节点改为整张卡片（data-shape join），并带一圈内缩细边体现汇合语义。
   const joinCard=f.collect(n=>n.type==='rect'&&n.props['data-shape']==='join')[0];
   assert(joinCard,'汇合节点应渲染为卡片');
@@ -890,6 +965,29 @@ test('只读流程图保留判断菱形、汇合卡片和开始结束胶囊', ()
   assert.equal(f.collect(n=>n.props['aria-label']==='从结束连线').length,0);
   assert.equal(f.collect(n=>n.type==='button'&&f.content(n)==='编辑基本信息').length,0);
   assert.equal(f.collect(n=>n.type==='textarea'&&n.props.maxLength===8000).length,0);
+
+  const node = id => f.collect(n=>n.type==='g'&&n.props?.['data-node-id']===id)[0];
+  const labels = id => f.collect(n=>n.type==='text',node(id)).map(f.content).join(' ');
+  assert.equal(labels('start'), '开始');
+  assert.equal(labels('end'), '结束');
+  assert(labels('work').includes('执行阶段'));
+  assert(labels('work').includes('实现身份'), '普通环节直接显示身份名称');
+  assert(labels('work').includes('读写'), '普通环节保留权限标记');
+  assert(labels('dynamic').includes('动态执行'));
+  assert(labels('dynamic').includes('拆分身份'), '自动分工环节直接显示协调身份名称');
+  assert(labels('check').includes('2 个分支'), '条件分支数量仍显示');
+  assert(labels('check').includes('是否通过'));
+  assert(labels('loop').includes('最多 4 轮'), '循环次数仍显示');
+  assert(labels('loop').includes('返工循环'));
+  for (const id of ['work','dynamic']) {
+    assert(!labels(id).includes('负责 Agent'));
+    assert(!labels(id).includes('分工 Agent'));
+  }
+  for (const id of ['start','end','work','dynamic','check','loop','join']) {
+    assert(!labels(id).includes('接收本次目标'));
+    assert(!labels(id).includes('流程在此结束'));
+    assert(!labels(id).includes('完成后'));
+  }
 });
 
 test('连线遇到中间节点时绕行，不与节点矩形重叠', () => {
@@ -968,13 +1066,14 @@ test('身份选择新 CLI 模型时清除旧别名并重置推理强度，保存
   f.click(node => node.type === 'button' && f.content(node) === '编辑');
   f.render(page);
 
-  const modelPicker = () => f.collect(node => node.type === 'select' && node.props.children.flat(Infinity).some(option => option?.props?.value === 'sonnet'))[0];
+  const modelPicker = () => findCombo(f, {within: findLabelField(f, '模型')});
   const picker = modelPicker();
-  assert(picker);
-  assert(f.collect(node => node.type === 'option' && node.props.value === '' && f.content(node) === '沿用默认模型').length > 0);
-  picker.props.onChange({target: {value: 'sonnet'}});
-  f.render(page);
-  const effortPicker = f.collect(node => node.type === 'select' && node.props.children.flat(Infinity).some(option => f.content(option) === '跟随原生默认'))[0];
+  assert.equal(picker.props.value, 'opus');
+  const modelOptions = openCombo(f, page, {within: findLabelField(f, '模型')});
+  assert(modelOptions.some(option => option.props['data-value'] === '' && f.content(option.props.children[0]) === '沿用默认模型'));
+  chooseCombo(f, page, 'sonnet', {within: findLabelField(f, '模型')});
+  const effortField = findLabelField(f, '推理强度');
+  const effortPicker = findCombo(f, {within: effortField});
   assert(effortPicker);
   assert.equal(effortPicker.props.value, '');
   assert.equal(modelPicker().props.value, 'sonnet');
@@ -985,6 +1084,34 @@ test('身份选择新 CLI 模型时清除旧别名并重置推理强度，保存
   assert.equal(requests[0].body.model.model, 'sonnet');
   assert.equal(requests[0].body.model.alias, '');
   assert.equal(requests[0].body.model.reasoningEffort, '');
+});
+
+test('CLI 身份保留目录中没有的已保存模型值，直到用户选择新模型', () => {
+  const identity = {id: 'history-identity', name: '历史模型身份', responsibility: '保留既有选择', prompt: '',
+    model: {backend: 'claude-code', model: 'legacy-model-id', alias: '', reasoningEffort: ''}, tools: {claude: {access: 'read', verification: []}}};
+  const state = {id: 'flow', name: '历史模型', nodes: [], edges: [], workflows: [], runs: [], config: {}, capabilities: [],
+    identities: [identity], tools: {items: []},
+    models: {dsh: {available: false, groups: []}, cli: {aliases: [], catalog: {'claude-code': {authoritative: true, models: [
+      {id: 'sonnet', label: 'Claude Sonnet', efforts: ['low', 'high'], effortSupported: true},
+    ]}}}}};
+  const f = harness(state, {sidebar: true, identityInitialForm: JSON.parse(JSON.stringify(identity))});
+  const page = f.React.createElement(f.slots.find(slot => slot.options.name === 'settings.section').component);
+  f.render(page);
+  f.click(node => node.type === 'button' && node.props.role === 'tab' && node.props.children?.[1] === '身份库');
+  f.render(page);
+
+  const modelField = () => findLabelField(f, '模型');
+  const picker = findCombo(f, {within: modelField()});
+  assert(picker);
+  assert.equal(picker.props.value, 'legacy-model-id');
+  assert(f.content(picker).includes('legacy-model-id（已保存，非原生入口）'));
+  const options = openCombo(f, page, {within: modelField()});
+  const saved = options.find(option => option.props['data-value'] === 'legacy-model-id');
+  assert(saved);
+  assert.equal(saved.props['aria-selected'], true);
+  assert.deepEqual(options.map(option => option.props['data-value']), ['', 'legacy-model-id', 'sonnet']);
+  chooseCombo(f, page, 'sonnet', {within: modelField()});
+  assert.equal(findCombo(f, {within: modelField()}).props.value, 'sonnet');
 });
 
 test('回流线的绕行车道避开中间节点，不压住其它环节', () => {
@@ -1127,7 +1254,7 @@ test('Agent 与调用切换隔离工具详情，轮询更新保留当前工具�
   f.render(page);
   assert(f.content(f.collect(node => node.props?.['aria-label'] === '工具调用详情')[0]).includes('结果 A2'));
 
-  f.collect(node => node.type === 'select' && node.props['aria-label'] === '选择实例调用')[0].props.onChange({target: {value: 'call-a1'}});
+  chooseCombo(f, page, 'call-a1', {label: '选择实例调用'});
   let text = f.render(page);
   assert.equal(f.collect(node => node.props?.['aria-label'] === '工具调用详情').length, 0, '切换调用后不沿用上一调用的工具详情');
   assert(text.includes('成果 A1'));
@@ -1135,13 +1262,13 @@ test('Agent 与调用切换隔离工具详情，轮询更新保留当前工具�
   f.click(node => node.props['aria-label'] === '查看工具调用 1 read_a1');
   f.render(page);
 
-  f.collect(node => node.type === 'select' && node.props['aria-label'] === '选择 Agent 实例')[0].props.onChange({target: {value: 'item-b'}});
+  chooseCombo(f, page, 'item-b', {label: '选择 Agent 实例'});
   text = f.render(page);
   assert.equal(f.collect(node => node.props?.['aria-label'] === '工具调用详情').length, 0, '切换 Agent 后不沿用其他 Agent 的工具详情');
   assert(text.includes('成果 B2'));
   f.click(node => node.props['aria-label'] === '查看工具调用 1 read_b2');
   f.render(page);
-  f.collect(node => node.type === 'select' && node.props['aria-label'] === '选择实例调用')[0].props.onChange({target: {value: 'call-b1'}});
+  chooseCombo(f, page, 'call-b1', {label: '选择实例调用'});
   text = f.render(page);
   assert.equal(f.collect(node => node.props?.['aria-label'] === '工具调用详情').length, 0, '同一 Agent 切换调用后也清除不匹配的详情');
   assert(text.includes('成果 B1'));
@@ -1300,16 +1427,81 @@ test('DSH 身份表单可选择 Agent 预设，并说明工具候选来自该预
   f.render(page);
   f.click(node => node.type === 'button' && node.props.role === 'tab' && node.props.children?.[1] === '身份库');
   const text = f.render(page);
-  const select = f.collect(node => node.type === 'select' && node.props['aria-label'] === '身份 DSH Agent 预设')[0];
+  const select = findCombo(f, {label: '身份 DSH Agent 预设'});
   assert(select, 'DSH 身份提供预设下拉');
-  const options = f.collect(node => node.type === 'option', select);
-  assert.deepEqual(options.map(node => node.props.value), ['', 'standard', 'minimal']);
+  assert.equal(select.props.value, '');
+  assert.equal(select.props['aria-expanded'], false);
+  assert.equal(select.props['aria-haspopup'], 'listbox');
+  assert.equal(f.collect(node => node.type === 'select').length, 0, '下拉控件没有原生 select DOM');
+  const options = openCombo(f, page, {label: '身份 DSH Agent 预设'});
+  assert.deepEqual(options.map(node => node.props['data-value']), ['', 'standard', 'minimal']);
+  assert.deepEqual(options.map(node => node.props['aria-selected']), [true, false, false]);
   assert(f.content(options[0]).includes('继承当前会话'));
   assert(f.content(options[2]).includes('宿主默认'));
   assert(text.includes('候选工具来自宿主默认预设'));
-  select.props.onChange({target: {value: 'standard'}});
+
+  const styleText = f.collect(node => node.type === 'style').map(node => node.props.children).flat(Infinity)
+    .filter(value => typeof value === 'string').join('\n');
+  assert(styleText.includes('.dsho-select-trigger{'), '下拉触发按钮有统一样式');
+  assert(styleText.includes('var(--mac-field'), '触发按钮使用主题字段背景色');
+  assert(styleText.includes('.dsho-select-menu button[role=option]:hover'), '选项悬停样式跟随主题');
+
+  findCombo(f, {label: '身份 DSH Agent 预设'}).props.onClick();
+  f.render(page);
+  let prevented = false;
+  const arrowDown = findCombo(f, {label: '身份 DSH Agent 预设'});
+  arrowDown.props.onKeyDown({key: 'ArrowDown', preventDefault: () => {prevented = true;}});
+  f.render(page);
+  assert(prevented, '方向键阻止页面滚动');
+  let menu = f.collect(node => node.props?.role === 'listbox')[0];
+  assert(menu, '方向键打开选项列表');
+  assert.deepEqual(f.collect(node => node.props?.role === 'option', menu).map(node => node.props.tabIndex), [0, -1, -1]);
+
+  menu.props.onKeyDown({key: 'ArrowDown', preventDefault() {}});
+  f.render(page);
+  menu = f.collect(node => node.props?.role === 'listbox')[0];
+  assert.deepEqual(f.collect(node => node.props?.role === 'option', menu).map(node => node.props.tabIndex), [-1, 0, -1]);
+  menu.props.onKeyDown({key: 'ArrowUp', preventDefault() {}});
+  f.render(page);
+  menu = f.collect(node => node.props?.role === 'listbox')[0];
+  assert.deepEqual(f.collect(node => node.props?.role === 'option', menu).map(node => node.props.tabIndex), [0, -1, -1]);
+  menu.props.onKeyDown({key: 'Home', preventDefault() {}});
+  f.render(page);
+  menu = f.collect(node => node.props?.role === 'listbox')[0];
+  assert.deepEqual(f.collect(node => node.props?.role === 'option', menu).map(node => node.props.tabIndex), [0, -1, -1]);
+  menu.props.onKeyDown({key: 'End', preventDefault() {}});
+  f.render(page);
+  menu = f.collect(node => node.props?.role === 'listbox')[0];
+  assert.deepEqual(f.collect(node => node.props?.role === 'option', menu).map(node => node.props.tabIndex), [-1, -1, 0]);
+
+  let stopped = false;
+  menu.props.onKeyDown({key: 'Escape', preventDefault() {}, stopPropagation() {stopped = true;}});
+  f.render(page);
+  assert(stopped, 'Escape 不会继续关闭外层设置界面');
+  assert.equal(findCombo(f, {label: '身份 DSH Agent 预设'}).props['aria-expanded'], false);
+  assert.equal(f.getFocusedElement()?.props.role, 'combobox', 'Escape 将焦点还给触发按钮');
+  assert.equal(findCombo(f, {label: '身份 DSH Agent 预设'}).props.value, '', '关闭菜单时不触发值变更');
+
+  findCombo(f, {label: '身份 DSH Agent 预设'}).props.onKeyDown({key: 'Enter', preventDefault() {}});
+  f.render(page);
+  menu = f.collect(node => node.props?.role === 'listbox')[0];
+  menu.props.onKeyDown({key: 'End', preventDefault() {}});
+  f.render(page);
+  menu = f.collect(node => node.props?.role === 'listbox')[0];
+  menu.props.onKeyDown({key: 'Enter', preventDefault() {}});
+  f.render(page);
+  assert.equal(findCombo(f, {label: '身份 DSH Agent 预设'}).props.value, 'minimal', 'Enter 选择当前活动选项');
+  assert(f.render(page).includes('候选工具来自预设 minimal'));
+  findCombo(f, {label: '身份 DSH Agent 预设'}).props.onKeyDown({key: 'Enter', preventDefault() {}});
+  f.render(page);
+  menu = f.collect(node => node.props?.role === 'listbox')[0];
+  menu.props.onKeyDown({key: 'Enter', preventDefault() {}});
+  f.render(page);
+  assert.equal(findCombo(f, {label: '身份 DSH Agent 预设'}).props.value, 'minimal', '再次确认当前选项不改变值');
+
+  chooseCombo(f, page, 'standard', {label: '身份 DSH Agent 预设'});
   const after = f.render(page);
-  const changed = f.collect(node => node.type === 'select' && node.props['aria-label'] === '身份 DSH Agent 预设')[0];
+  const changed = findCombo(f, {label: '身份 DSH Agent 预设'});
   assert.equal(changed.props.value, 'standard');
   assert(after.includes('候选工具来自预设 standard'));
 });
@@ -1340,6 +1532,68 @@ test('同一工作流运行只自动打开一次记录侧栏，用户可手动�
   openRecords('first-run');
   wakeRecords('second-run');
   assert.deepEqual(f.opened, Array.from({length: 3}, () => ({sessionId: 'run-session', kind: 'dsho-run-records'})));
+});
+
+async function workflowEntryFixture(entryState) {
+  const sessionId = 'workflow-entry-session';
+  const workflows = [
+    {id: 'workflow-current', name: '当前工作流', status: 'ready'},
+    {id: 'workflow-next', name: '另一个工作流', status: 'ready'},
+    {id: 'workflow-draft', name: '待完善工作流', status: 'draft'},
+  ];
+  let responseState = {...entryState, workflows};
+  const requests = [];
+  const f = harness(null, {sidebar: true, runEffects: true,
+    setTimeoutImpl: () => 0, clearTimeoutImpl: () => {},
+    fetchImpl: async (url, options = {}) => {
+      requests.push({url, method: options.method ?? 'GET', body: options.body ? JSON.parse(options.body) : undefined});
+      if (options.method === 'POST') responseState = {...responseState, workflowId: options.body && JSON.parse(options.body).workflowId,
+        runId: '', status: '', locked: false};
+      return {ok: true, json: async () => ({...responseState})};
+    }});
+  const slot = f.slots.find(item => item.options.id === 'workflow-session-entry');
+  const injected = slot.options.inject(sessionId);
+  const page = f.React.createElement(slot.component, {key: sessionId, sessionId, ...injected,
+    useSessions: selector => selector({byId: {[sessionId]: {projectionValues: {agentPreset: 'orchestrator'}}}})});
+  f.render(page);
+  await f.flushEffects();
+  f.render(page);
+  return {f, page, requests};
+}
+
+test('会话输入区在终态运行后同时提供历史记录与工作流重新选择', async () => {
+  for (const status of ['completed', 'failed', 'cancelled']) {
+    const {f, page, requests} = await workflowEntryFixture({workflowId: 'workflow-current', runId: `run-${status}`, status, locked: false});
+    f.render(page);
+    assert(f.collect(node => node.type === 'button' && f.content(node) === '打开高级 AI 记录').length === 1,
+      `${status} 运行保留历史记录入口`);
+    const trigger = f.collect(node => node.type === 'button' && node.props['aria-label'] === '本会话工作流')[0];
+    assert(trigger, `${status} 运行仍显示工作流选择器`);
+    assert.equal(trigger.props.disabled, false, `${status} 运行允许重新选择工作流`);
+
+    trigger.props.onClick();
+    f.render(page);
+    assert(f.collect(node => node.props?.['aria-label'] === '可选工作流').length === 1,
+      `${status} 运行可打开工作流列表`);
+    await f.clickAsync(node => node.type === 'button' && f.content(node) === '当前工作流');
+    const selection = requests.find(request => request.method === 'POST' && request.url.endsWith('/v2/session-entry/select'));
+    assert.deepEqual(selection?.body, {owner: 'workflow-entry-session', workflowId: 'workflow-current'},
+      `${status} 运行再次选择当前工作流时也请求重新选择`);
+    f.render(page);
+    assert.equal(f.collect(node => node.type === 'button' && f.content(node) === '打开高级 AI 记录').length, 0,
+      '重新选择成功后清除当前运行入口');
+    assert(f.collect(node => node.type === 'button' && node.props['aria-label'] === '本会话工作流').length === 1);
+  }
+});
+
+test('活动运行时会话输入区只显示历史记录入口，不能选择其他工作流', async () => {
+  const {f, page} = await workflowEntryFixture({workflowId: 'workflow-current', runId: 'run-active', status: 'running', locked: true});
+  f.render(page);
+  assert.equal(f.collect(node => node.type === 'button' && f.content(node) === '打开高级 AI 记录').length, 1);
+  assert.equal(f.collect(node => node.type === 'button' && node.props['aria-label'] === '本会话工作流').length, 0,
+    '活动运行锁定时不显示工作流选择器');
+  assert.equal(f.collect(node => node.type === 'button' && f.content(node) === '另一个工作流').length, 0,
+    '活动运行锁定时不能选择其他工作流');
 });
 
 test('补正提示按成果检查状态准确显示', () => {

@@ -44,10 +44,10 @@ test('流程提示词只描述流程，身份设定单独成段且不写进工�
   const stageWithFlowOnly = {title: '后端实现', requirements: {input: 'PRD 与任务拆解', output: '修改清单与测试证据', completion: '接口测试通过'}};
   const prompt = buildStagePrompt({identity: persona, stage: stageWithFlowOnly, goal: '实现登录接口', workItem});
 
-  // 身份设定集中在“身份职责”段，且只出现一次
-  const identityHeader = prompt.match(/# 身份职责/g) ?? [];
+  // 身份设定集中在“身份提示词”段，且只出现一次
+  const identityHeader = prompt.match(/# 身份提示词/g) ?? [];
   assert.equal(identityHeader.length, 1, '身份段只出现一次');
-  const identitySection = prompt.slice(prompt.indexOf('# 身份职责'), prompt.indexOf('# 环节要求'));
+  const identitySection = prompt.slice(prompt.indexOf('# 身份提示词'), prompt.indexOf('# 环节要求'));
   assert(identitySection.includes('你是资深后端工程师'), '身份提示词在身份段');
   // 环节段（工作流提供的内容）不得包含身份设定
   const stageSection = prompt.slice(prompt.indexOf('# 环节要求'), prompt.indexOf('# 本次目标'));
@@ -57,11 +57,12 @@ test('流程提示词只描述流程，身份设定单独成段且不写进工�
   assert(stageSection.includes('接口测试通过'), '环节要求仍保留完成条件');
 });
 
-test('身份没有提示词时只输出岗位与职责，不产生空的“你是”描述', () => {
+test('旧身份只有职责时仍输出完整提示词，不产生空的“你是”描述', () => {
   const bare = {name: '架构师', responsibility: '设计系统结构'};
   const prompt = buildStagePrompt({identity: bare, stage, goal: '设计结构', workItem});
-  const section = prompt.slice(prompt.indexOf('# 身份职责'), prompt.indexOf('# 环节要求'));
-  assert(section.includes('架构师：设计系统结构'));
+  const section = prompt.slice(prompt.indexOf('# 身份提示词'), prompt.indexOf('# 环节要求'));
+  assert(section.includes('架构师'));
+  assert(section.includes('设计系统结构'));
   assert(!section.includes('你是'), '不凭空生成人格描述');
   assert(!section.includes('undefined'));
 });
@@ -70,8 +71,16 @@ test('汇总与解析提示词同样走单一身份段，不重复注入', () =>
   const persona = {name: '代码审查员', responsibility: '独立审查', prompt: '你只读审查，不为自己的成果背书。'};
   const items = [{identityName: '软件工程师', access: 'write', output: '{"status":"ok","summary":"完成","data":{}}'}];
   const summary = buildSummaryPrompt({identity: persona, stage, goal: '交付', upstream: [], items});
-  assert.equal((summary.match(/# 身份职责/g) ?? []).length, 1);
+  assert.equal((summary.match(/# 身份提示词/g) ?? []).length, 1);
   assert(summary.includes('你只读审查'), '身份提示词仍随身份传入');
+});
+
+test('旧字段中的重复身份文本在身份段中只出现一次', () => {
+  const repeated = '独立核对输出证据的唯一职责片段';
+  const prompt = buildStagePrompt({identity: {name: '审查员', responsibility: repeated,
+    prompt: `${repeated}\n另需检查失败路径`}, stage, goal: '检查交付', workItem});
+  assert.equal((prompt.match(new RegExp(repeated, 'g')) ?? []).length, 1);
+  assert.equal((prompt.match(/# 身份提示词/g) ?? []).length, 1);
 });
 
 test('原生后端把身份段从用户消息中剥离，避免与 system prompt 的身份段重复', async () => {
@@ -80,7 +89,7 @@ test('原生后端把身份段从用户消息中剥离，避免与 system prompt
   const full = buildStagePrompt({identity: persona, stage: {title: '前端实现', requirements: {}}, goal: '做登录页', workItem});
   const flowOnly = stripIdentitySection(full);
   assert(!flowOnly.includes('你是前端工程师'), '用户消息不再重复身份提示词');
-  assert(!flowOnly.includes('# 身份职责'), '用户消息不含身份段标题');
+  assert(!flowOnly.includes('# 身份提示词'), '用户消息不含身份段标题');
   // 流程内容完整保留
   assert(flowOnly.startsWith('# 环节要求'), '从环节要求开始');
   assert(flowOnly.includes('做登录页'), '保留本次目标');

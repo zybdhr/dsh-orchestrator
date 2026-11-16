@@ -12,7 +12,7 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
     .dsho-content{display:flex;flex:1;min-height:0;overflow:hidden}
     .dsho h2{font-size:22px;margin:0 0 12px}
     .dsho p{line-height:1.7;opacity:.8}
-    .dsho button,.dsho select,.dsho input,.dsho textarea{font:inherit;color:inherit;background:var(--dsw-alias-bg-module-platform,transparent);border:1px solid #8886;border-radius:8px;padding:7px 10px}
+    .dsho button,.dsho .dsho-select-trigger,.dsho input,.dsho textarea{font:inherit;color:inherit;background:var(--dsw-alias-bg-module-platform,transparent);border:1px solid #8886;border-radius:8px;padding:7px 10px}
     .dsho button{cursor:pointer}
     .dsho button:disabled{cursor:default;opacity:.4}
     .dsho .dsho-bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:12px 0}
@@ -45,6 +45,7 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
   // macOS 视觉层：系统字体栈、系统强调色、便笺式控件与轻描边；
   // 追加在既有样式之后，只覆盖视觉属性，不改动布局结构与抽屉宽度计算。
   const macosCss = `
+
     .dsho-shell,.dsho-v2,.dsho-records{
       --mac-accent:#0a84ff;--mac-accent-soft:color-mix(in srgb,var(--mac-accent) 10%,transparent);
       --mac-line:color-mix(in srgb,currentColor 11%,transparent);--mac-line-strong:color-mix(in srgb,currentColor 18%,transparent);
@@ -91,24 +92,22 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
     .dsho-v2card{border:1px solid var(--mac-line)!important;border-radius:10px!important;box-shadow:0 1px 1.5px rgba(0,0,0,.03);margin-bottom:14px!important}
     .dsho-v2 h3{font-size:14px!important;margin:0 0 10px!important}
     .dsho-v2bar,.dsho-v2 .dsho-v2bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-    .dsho-v2 button,.dsho-records button,.dsho button,.dsho select,.dsho input,.dsho textarea,
-    .dsho-v2 select,.dsho-v2 input,.dsho-v2 textarea,.dsho-records select{
+    .dsho-v2 button,.dsho-records button,.dsho button,.dsho .dsho-select-trigger,.dsho input,.dsho textarea,
+    .dsho-v2 .dsho-select-trigger,.dsho-v2 input,.dsho-v2 textarea,.dsho-records .dsho-select-trigger{
       font-family:inherit;border:1px solid var(--mac-line-strong)!important;border-radius:6px!important;
       background:var(--dsho-surface)!important;color:inherit!important;box-shadow:0 1px 1px rgba(0,0,0,.03)}
     .dsho-v2 button,.dsho-records button,.dsho button{padding:5px 12px!important;font-size:12px!important;font-weight:500;line-height:1.45;
       background:linear-gradient(180deg,#ffffff14,#00000005),var(--dsho-surface)!important;transition:background .12s,border-color .12s,opacity .12s}
     .dsho-v2 button:hover:not(:disabled),.dsho-records button:hover:not(:disabled),.dsho button:hover:not(:disabled){background:var(--mac-field)!important}
     .dsho-v2 button:active:not(:disabled),.dsho-records button:active:not(:disabled),.dsho button:active:not(:disabled){background:var(--mac-field-strong)!important}
-    .dsho-v2 input,.dsho-v2 select,.dsho-v2 textarea,.dsho-records select,.dsho select{
+    .dsho-v2 input,.dsho-v2 .dsho-select-trigger,.dsho-v2 textarea,.dsho-records .dsho-select-trigger,.dsho .dsho-select-trigger{
       padding:5px 9px!important;font-size:12px!important;min-height:28px;background:var(--dsho-surface)!important;
       border-color:var(--mac-line-strong)!important;border-radius:6px!important;box-shadow:inset 0 1px 1px rgba(0,0,0,.03)}
     .dsho-v2 textarea,.dsho textarea{line-height:1.6;padding:7px 9px!important}
-    .dsho-v2 select,.dsho-records select,.dsho select{appearance:none;-webkit-appearance:none;padding-right:26px!important;cursor:pointer;
-      background-image:url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' fill='none' stroke='%238e8e93' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 1l4 4 4-4'/%3E%3C/svg%3E")!important;
-      background-position:right 10px center!important;background-size:10px 6px!important;background-repeat:no-repeat!important}
-    .dsho-v2 label>select,.dsho label>select,.dsho-v2grid select{width:100%}
-    .dsho-v2 .dsho-workspace-top select,.dsho-workspace-top select{width:auto!important}
-    .dsho-v2 input:focus,.dsho-v2 select:focus,.dsho-v2 textarea:focus,.dsho-records select:focus,.dsho select:focus{
+
+    .dsho-v2 label>.dsho-select-trigger,.dsho label>.dsho-select-trigger,.dsho-v2grid .dsho-select-trigger{width:100%}
+    .dsho-v2 .dsho-workspace-top .dsho-select-trigger,.dsho-workspace-top .dsho-select-trigger{width:auto!important}
+    .dsho-v2 input:focus,.dsho-v2 .dsho-select-trigger:focus,.dsho-v2 textarea:focus,.dsho-records .dsho-select-trigger:focus,.dsho .dsho-select-trigger:focus{
       outline:none!important;border-color:var(--mac-accent)!important;box-shadow:0 0 0 3px color-mix(in srgb,var(--mac-accent) 22%,transparent)!important}
     .dsho-v2 button:focus-visible,.dsho-records button:focus-visible{outline:none!important;box-shadow:0 0 0 3px color-mix(in srgb,var(--mac-accent) 30%,transparent)!important}
     .dsho-v2 input[type=checkbox],.dsho-v2check input,.dsho-v2tool input[type=checkbox],.dsho input[type=checkbox]{
@@ -139,8 +138,8 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
     .dsho-v2runs button.is-selected{border-color:color-mix(in srgb,var(--mac-accent) 55%,transparent)!important;background:var(--mac-accent-soft)!important}
     .dsho-workspace{border-color:var(--mac-line)!important;border-radius:10px!important;background:var(--dsho-surface);box-shadow:0 1px 2px rgba(0,0,0,.04)}
     .dsho-workspace-top{padding:9px 12px!important;gap:6px;background:color-mix(in srgb,currentColor 1.6%,var(--dsho-surface))!important}
-    .dsho-workspace-top select{border-color:transparent!important;background:transparent!important;box-shadow:none!important;font-weight:600!important;font-size:13px!important}
-    .dsho-workspace-top select:hover{background:var(--mac-field)!important}
+    .dsho-workspace-top .dsho-select-trigger{border-color:transparent!important;background:transparent!important;box-shadow:none!important;font-weight:600!important;font-size:13px!important}
+    .dsho-workspace-top .dsho-select-trigger:hover{background:var(--mac-field)!important}
     .dsho-workspace-top button{font-size:11.5px!important}
     .dsho-canvas{background-size:22px 22px!important;background-image:radial-gradient(circle,color-mix(in srgb,currentColor 13%,transparent) .7px,transparent .7px)!important}
     .dsho-flow-svg .dsho-node-card{fill:var(--dsho-surface)!important;stroke:var(--mac-line-strong)!important;stroke-width:1!important;
@@ -193,8 +192,8 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
     .dsho-confirmation-dialog{border:0!important;border-radius:12px!important;box-shadow:0 24px 80px rgba(0,0,0,.32),0 0 0 .5px rgba(0,0,0,.12)!important}
     .dsho-confirmation-dialog header,.dsho-confirmation-dialog footer{border-color:var(--mac-line)!important;padding:14px 18px!important}
     .dsho-confirmation-backdrop{background:rgba(0,0,0,.28)!important;backdrop-filter:saturate(140%) blur(8px)}
-    .dsho-records button,.dsho-records select{border-radius:6px!important}
-    .dsho-workflow-entry select{border-radius:6px!important;border-color:var(--mac-line-strong)!important}
+    .dsho-records button,.dsho-records .dsho-select-trigger{border-radius:6px!important}
+    .dsho-workflow-entry .dsho-select-trigger{border-radius:6px!important;border-color:var(--mac-line-strong)!important}
     .dsho-v2toollist{border-color:var(--mac-line)!important;border-radius:8px!important}
     .dsho-v2tool,.dsho-v2check{border-radius:6px!important}
     .dsho-v2tool:hover,.dsho-v2check:hover{background:var(--mac-field)!important}
@@ -204,7 +203,7 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
     .dsho-v2page>div{min-width:0}
     /* 旧版 CLI 模型编辑器（.dsho 容器）沿用同一套 macOS 视觉，避免出现两套控件。 */
     .dsho:not(.dsho-shell){--dsho-accent:var(--mac-accent);--dsho-surface:var(--dsw-alias-bg-layer-1,#fff)}
-    .dsho:not(.dsho-shell) input,.dsho:not(.dsho-shell) select,.dsho:not(.dsho-shell) textarea{height:auto!important;min-height:28px!important;
+    .dsho:not(.dsho-shell) input,.dsho:not(.dsho-shell) .dsho-select-trigger,.dsho:not(.dsho-shell) textarea{height:auto!important;min-height:28px!important;
       border:1px solid var(--mac-line-strong)!important;border-radius:6px!important;background:var(--dsho-surface)!important;padding:5px 9px!important;font-size:12px!important}
     .dsho:not(.dsho-shell) .dsho-model-input button{border-radius:6px!important}
     .dsho .dsho-provider-card,.dsho .dsho-unified-models,.dsho .dsho-model-row{border-color:var(--mac-line)!important;border-radius:10px!important;
@@ -218,6 +217,19 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
     .dsho .dsho-picker-search button{border:0!important;background:none!important;box-shadow:none!important}
     .dsho .dsho-picker-options button{border-radius:6px!important}
     .dsho .dsho-picker-options button:hover,.dsho .dsho-picker-options button[aria-selected=true]{background:var(--mac-accent-soft)!important}
+    .dsho-select{display:inline-flex;position:relative;min-width:0;max-width:100%;vertical-align:middle}
+    .dsho .dsho-select,.dsho-select:only-child,.dsho-v2 label>.dsho-select,.dsho-v2grid .dsho-select{width:100%}
+    .dsho-select .dsho-select-trigger{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;min-width:0;text-align:left;font:inherit;color:inherit;background:var(--mac-field,var(--dsw-alias-bg-layer-1,#fff));border:1px solid var(--mac-line,#8885);border-radius:8px;padding:7px 10px;cursor:pointer}
+    .dsho-select-value{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .dsho-select-arrow{flex:none;opacity:.6}
+    .dsho-select-trigger:focus-visible{outline:2px solid var(--mac-accent,#657de0);outline-offset:2px}
+    .dsho-select-trigger:disabled{opacity:.45;cursor:default}
+    .dsho-select-menu[popover]{position:fixed;inset:auto;margin:0;padding:5px;box-sizing:border-box;overflow:auto;overscroll-behavior:contain;color:var(--dsw-alias-label-primary,inherit);background:var(--dsho-surface,var(--dsw-alias-bg-layer-1,#fff));border:1px solid var(--mac-line,#8885);border-radius:10px;box-shadow:0 8px 28px #0002;font:inherit;z-index:10000}
+    .dsho-select-menu button[role=option]{display:flex;align-items:center;justify-content:space-between;gap:14px;width:100%;box-sizing:border-box;border:0!important;border-radius:6px!important;padding:8px 10px!important;background:transparent!important;box-shadow:none!important;color:inherit;font:inherit;text-align:left;cursor:pointer;white-space:normal;overflow-wrap:anywhere}
+    .dsho-select-menu button[role=option]:hover,.dsho-select-menu button[role=option]:focus-visible{background:var(--mac-accent-soft,#657de018)!important;outline:none}
+    .dsho-select-menu button[aria-selected=true]{color:var(--mac-accent,#657de0)!important;background:var(--mac-accent-soft,#657de012)!important}
+    .dsho-select-menu button:disabled{opacity:.4;cursor:default}
+
     @media(prefers-reduced-motion:reduce){.dsho *{transition:none!important}}
   `;
   // 选项卡图标（线性 SF Symbols 风格），只做视觉装饰，不参与可访问名称。
@@ -247,7 +259,8 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
     .dsho-settings-host .dsho-v2tabs button[aria-selected=true]{background:var(--dsho-surface)!important;color:var(--dsw-alias-label-primary,currentColor)!important;box-shadow:0 1px 3px #0001!important}
     .dsho-settings-host .dsho-v2body{background:transparent;padding-top:12px}
     .dsho-settings-host .dsho-workspace-top{background:var(--dsho-surface)!important;gap:8px}
-    .dsho-settings-host .dsho-workspace-top select{appearance:auto;width:min(260px,100%)!important;min-width:0;flex:0 1 auto;border-color:var(--mac-line-strong)!important;background:var(--dsho-surface)!important}
+    .dsho-settings-host .dsho-workspace-top .dsho-select{width:min(260px,100%);min-width:0}
+    .dsho-settings-host .dsho-workspace-top .dsho-select .dsho-select-trigger{width:100%!important;min-width:0;flex:0 1 auto;border-color:var(--mac-line-strong)!important;background:var(--dsho-surface)!important}
     .dsho-settings-host .dsho-template-menu:not([open])>.dsho-template-menu-items{display:none}
     .dsho-settings-host .dsho-template-menu-items{min-width:0;width:max-content;max-width:min(260px,75vw)}
   `;
@@ -256,7 +269,7 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
     .dsho-shell{--dsho-surface:var(--dsw-alias-bg-layer-1,#fff);font:14px/1.6 system-ui,sans-serif;color:var(--dsw-alias-label-primary,#293244)}
     .dsho,.dsho *{box-sizing:border-box}
     .dsho{padding:28px 28px 48px;max-width:1040px;container-type:inline-size;container-name:dsho-panel}
-    .dsho input,.dsho select,.dsho textarea,.dsho button{background:var(--dsho-surface)}
+    .dsho input,.dsho .dsho-select-trigger,.dsho textarea,.dsho button{background:var(--dsho-surface)}
     .dsho button{font-size:12px}
     .dsho h2{font-size:20px;margin-bottom:20px}
     .dsho h3{font-size:16px;margin:0 0 12px}
@@ -273,8 +286,8 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
     .dsho .dsho-chip{font-size:10px;line-height:17px;padding:0 6px;border-color:#657de033;color:#657de0;background:#657de008;white-space:nowrap}
     .dsho .dsho-model-fields{grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) minmax(130px,.7fr);gap:14px}
     .dsho label{min-width:0;font-size:12px;gap:7px}
-    .dsho input,.dsho select{min-width:0;width:100%;height:36px;font-size:12px;border-color:#8993a347;padding:7px 9px}
-    .dsho button:focus-visible,.dsho input:focus-visible,.dsho select:focus-visible{outline:2px solid #657de0;outline-offset:2px}
+    .dsho input,.dsho .dsho-select-trigger{min-width:0;width:100%;height:36px;font-size:12px;border-color:#8993a347;padding:7px 9px}
+    .dsho button:focus-visible,.dsho input:focus-visible,.dsho .dsho-select-trigger:focus-visible{outline:2px solid #657de0;outline-offset:2px}
     .dsho .dsho-model-actions{margin-top:13px;justify-content:flex-end}
     .dsho .dsho-model-actions button{font-size:11px;padding:3px 8px;border-color:#8993a333}
     .dsho .dsho-provider-card>.dsho-muted{font-size:11px;margin-bottom:0;line-height:1.7}
@@ -334,6 +347,86 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
     .dsho-shell{--dsho-surface:var(--dsw-alias-bg-layer-1,#222630)}
     }
   `;
+  let selectSequence = 0;
+  function Select({children, value = '', onChange, disabled, className = '', style, ...props}) {
+    const [open, setOpen] = useState(false);
+    const [activeIndex, setActiveIndex] = useState(-1);
+    const trigger = React.useRef(null), menu = React.useRef(null);
+    const id = React.useRef('');
+    if (!id.current) id.current = `dsho-select-${++selectSequence}`;
+    const options = [];
+    const flatten = items => (Array.isArray(items) ? items : [items]).forEach(item => {
+      if (Array.isArray(item)) flatten(item);
+      else if (item && item.type === 'option') options.push(item.props);
+    });
+    flatten(children);
+    const selected = options.findIndex(option => String(option.value) === String(value));
+    const enabled = options.map((option, index) => option.disabled ? -1 : index).filter(index => index >= 0);
+    const close = () => { setOpen(false); trigger.current?.focus(); };
+    const choose = index => {
+      if (disabled || !options[index] || options[index].disabled) return;
+      if (String(options[index].value) !== String(value)) onChange?.({target: {value: String(options[index].value)}});
+      close();
+    };
+    const show = index => { if (!disabled) { setActiveIndex(index ?? (enabled.includes(selected) ? selected : enabled[0] ?? -1)); setOpen(true); } };
+    const navigate = event => {
+      const key = event.key;
+      if (key === 'Escape') { event.preventDefault(); event.stopPropagation?.(); close(); return; }
+      if (key === 'Tab') { close(); return; }
+      if (key === 'Enter' || key === ' ') { event.preventDefault(); open ? choose(activeIndex) : show(); return; }
+      if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(key)) {
+        event.preventDefault();
+        if (!open) { show(key === 'End' ? enabled.at(-1) : key === 'Home' ? enabled[0] : undefined); return; }
+        const current = enabled.indexOf(activeIndex);
+        setActiveIndex(key === 'Home' ? enabled[0] : key === 'End' ? enabled.at(-1) : enabled[(current + (key === 'ArrowDown' ? 1 : -1) + enabled.length) % enabled.length] ?? -1);
+      }
+    };
+    useEffect(() => {
+      if (!open || disabled) { if (disabled) setOpen(false); return; }
+      const element = menu.current, button = trigger.current;
+      if (!element || !button) return;
+      const place = () => {
+        const rect = button.getBoundingClientRect?.();
+        if (!rect || !element.style) return;
+        const width = Math.min(Math.max(rect.width, 220), window.innerWidth - 16);
+        const below = window.innerHeight - rect.bottom - 12, above = rect.top - 12;
+        const upward = below < 200 && above > below;
+        Object.assign(element.style, {width: `${width}px`, left: `${Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))}px`,
+          maxHeight: `${Math.max(60, Math.min(320, upward ? above : below))}px`,
+          top: upward ? 'auto' : `${rect.bottom + 6}px`, bottom: upward ? `${window.innerHeight - rect.top + 6}px` : 'auto'});
+      };
+      element.showPopover?.();
+      place();
+      const outside = event => { if (!element.contains?.(event.target) && !button.contains?.(event.target)) setOpen(false); };
+      const scroll = event => { if (!element.contains?.(event.target)) place(); };
+      document.addEventListener?.('pointerdown', outside);
+      window.addEventListener('resize', place);
+      window.addEventListener('scroll', scroll, true);
+      return () => {
+        element.hidePopover?.();
+        document.removeEventListener?.('pointerdown', outside);
+        window.removeEventListener('resize', place);
+        window.removeEventListener('scroll', scroll, true);
+      };
+    }, [open, disabled]);
+    useEffect(() => {
+      if (open && activeIndex >= 0) {
+        const option = menu.current?.querySelectorAll('[role="option"]')[activeIndex];
+        option?.focus(); option?.scrollIntoView?.({block: 'nearest'});
+      }
+    }, [open, activeIndex]);
+    return h('span', {className: `dsho-select ${className}`, style},
+      h('button', {...props, type: 'button', ref: trigger, className: 'dsho-select-trigger', role: 'combobox', disabled,
+        value, 'aria-expanded': open, 'aria-haspopup': 'listbox', 'aria-controls': id.current,
+        onClick: () => open ? close() : show(), onKeyDown: navigate},
+        h('span', {className: 'dsho-select-value'}, options[selected]?.children ?? '请选择'), h('span', {'aria-hidden': true, className: 'dsho-select-arrow'}, '⌄')),
+      open && !disabled && h('div', {ref: menu, id: id.current, popover: 'manual', role: 'listbox',
+        'aria-label': props['aria-label'] || '可选项目', className: 'dsho-select-menu', onKeyDown: navigate},
+        options.map((option, index) => h('button', {key: `${option.value}-${index}`, type: 'button', role: 'option',
+          'data-value': option.value, 'aria-selected': index === selected, disabled: option.disabled,
+          title: option.title, tabIndex: index === activeIndex ? 0 : -1, onClick: () => choose(index)},
+          h('span', null, option.children), h('span', {'aria-hidden': true}, index === selected ? '✓' : '')))));
+  }
   async function api(path, body, signal) {
     const res = await fetch(`/dsh-orchestrator/api/${path}`, {credentials: 'same-origin', cache: 'no-store', signal,
       ...(body ? {method: 'POST', headers: {'content-type': 'application/json', 'x-dsh-orchestrator': '1'}, body: JSON.stringify(body)} : {})});
@@ -474,7 +567,7 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
               h('label', null, '模型 ID', h('div', {className: 'dsho-model-input'},
                 h('input', {'aria-label': `${label} 模型 ID：${index + 1}`, value: entry.model, placeholder: '沿用原生配置或填写模型 ID', onChange: event => updateModel(index, event.target.value)}),
                 h('button', {type: 'button', 'aria-label': `为 ${label} 选择模型`, onClick: () => openPicker(index)}, '选择 ▾'))),
-              h('label', null, '推理强度', h('select', {value: entry.reasoningEffort, onChange: event => updateEntry(index, {reasoningEffort: event.target.value})}, h('option', {value: ''}, '沿用原生默认'), invalidEffort && h('option', {value: entry.reasoningEffort}, `${entry.reasoningEffort}（当前模型未报告支持）`), ...efforts.map(value => h('option', {key: value, value}, value))))),
+              h('label', null, '推理强度', h(Select, {value: entry.reasoningEffort, onChange: event => updateEntry(index, {reasoningEffort: event.target.value})}, h('option', {value: ''}, '沿用原生默认'), invalidEffort && h('option', {value: entry.reasoningEffort}, `${entry.reasoningEffort}（当前模型未报告支持）`), ...efforts.map(value => h('option', {key: value, value}, value))))),
             h('div', {className: 'dsho-model-actions'},
               h('button', {type: 'button', disabled: entry.default, onClick: () => makeDefault(index), title: `${label} 的默认模型`}, entry.default ? '默认' : '设为默认'),
               h('button', {type: 'button', 'aria-label': `移除 ${entry.model || label + ' 模型'}`, onClick: () => {setPicker(false); removeModel(index);}}, '移除')),
@@ -742,7 +835,7 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
     .dsho-v2 h3{font-size:14px;margin:0}
     .dsho-v2 h4{font-size:13px;margin:14px 0 8px}
     .dsho-v2 p{line-height:1.6;margin:8px 0}
-    .dsho-v2 button,.dsho-v2 select,.dsho-v2 input,.dsho-v2 textarea{font:inherit;font-size:12px;color:inherit;background:var(--dsw-alias-bg-module-platform,transparent);border:1px solid #8886;border-radius:7px;padding:6px 8px;min-width:0}
+    .dsho-v2 button,.dsho-v2 .dsho-select-trigger,.dsho-v2 input,.dsho-v2 textarea{font:inherit;font-size:12px;color:inherit;background:var(--dsw-alias-bg-module-platform,transparent);border:1px solid #8886;border-radius:7px;padding:6px 8px;min-width:0}
     .dsho-v2 button{cursor:pointer;white-space:nowrap}
     .dsho-v2 button:disabled{cursor:default;opacity:.4}
     .dsho-v2 button.danger{color:#c4543d;border-color:#c4543d66}
@@ -800,8 +893,8 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
     .dsho-v2 h3{font-size:14px;font-weight:600}
     .dsho-v2grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:16px 0}
     .dsho-v2grid label{gap:7px;line-height:1.5}
-    .dsho-v2 input,.dsho-v2 select,.dsho-v2 textarea{width:100%;border-color:var(--dsho-line);background:var(--dsho-surface);padding:8px 10px;outline:none}
-    .dsho-v2 input:focus,.dsho-v2 select:focus,.dsho-v2 textarea:focus{border-color:var(--dsho-accent);box-shadow:0 0 0 3px #5874d914}
+    .dsho-v2 input,.dsho-v2 .dsho-select-trigger,.dsho-v2 textarea{width:100%;border-color:var(--dsho-line);background:var(--dsho-surface);padding:8px 10px;outline:none}
+    .dsho-v2 input:focus,.dsho-v2 .dsho-select-trigger:focus,.dsho-v2 textarea:focus{border-color:var(--dsho-accent);box-shadow:0 0 0 3px #5874d914}
     .dsho-v2 input[type=checkbox]{width:15px;height:15px;flex:none;accent-color:var(--dsho-accent)}
     .dsho-v2 button{border-color:var(--dsho-line);padding:7px 11px;background:var(--dsho-surface);transition:background .12s,border-color .12s}
     .dsho-v2 button:hover:not(:disabled){border-color:#5874d966;background:color-mix(in srgb,var(--dsho-accent) 6%,var(--dsho-surface))}
@@ -813,7 +906,7 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
     .is-canvas-page .dsho-v2pages,.is-canvas-page .dsho-v2page-canvas{flex:1;min-height:0;display:flex;flex-direction:column}
     .dsho-workspace{display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden}
     .dsho-workspace-top{display:flex;gap:10px;align-items:center;padding:12px 16px;border-bottom:1px solid var(--dsho-line);background:var(--dsho-surface);flex-wrap:wrap}
-    .dsho-workspace-top select{width:auto;max-width:240px;flex:1;min-width:140px;font-weight:600}
+    .dsho-workspace-top .dsho-select{width:auto;max-width:240px;flex:1;min-width:140px;font-weight:600}
     .dsho-workspace-top .dsho-save{margin-left:auto}
     .dsho-workspace-main{display:flex;flex:1;min-height:0;position:relative;overflow:hidden}
     .dsho-canvas-area{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;position:relative}
@@ -895,14 +988,14 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
     .dsho-v2body{padding:8px 24px 24px}
     .dsho-v2 h3{font-size:16px;font-weight:600}
     .dsho-v2 h4{font-weight:550}
-    .dsho-v2 button,.dsho-v2 input,.dsho-v2 select,.dsho-v2 textarea{border-color:var(--dsho-line);border-radius:6px}
+    .dsho-v2 button,.dsho-v2 input,.dsho-v2 .dsho-select-trigger,.dsho-v2 textarea{border-color:var(--dsho-line);border-radius:6px}
     .dsho-v2 button{padding:7px 11px}
     .dsho-v2 button.primary{background:#354568;border-color:#354568}
     .dsho-v2 .dsho-muted{font-size:12px;line-height:1.8;opacity:.66}
     .dsho-v2.is-canvas-page .dsho-v2body{padding:0 24px 24px}
     .dsho-workspace{border:1px solid var(--dsho-line);border-radius:10px}
     .dsho-workspace-top{padding:14px 16px;gap:7px}
-    .dsho-workspace-top select{font-size:14px;border-color:transparent;background:transparent}
+    .dsho-workspace-top .dsho-select-trigger{font-size:14px;border-color:transparent;background:transparent}
     .dsho-canvas{background-size:20px 20px;background-image:radial-gradient(circle,#8993a32b .65px,transparent .65px)}
     .dsho-inspector{width:300px;padding:20px}
     .dsho-node-card{filter:drop-shadow(0px 2px 3px #24385706)}
@@ -981,7 +1074,7 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
     .dsho-records *{box-sizing:border-box}
     .dsho-records p{margin:6px 0}
     .dsho-records .dsho-muted{font-size:12px;opacity:.63;overflow-wrap:anywhere}
-    .dsho-records button,.dsho-records select{font:inherit;color:inherit;border:1px solid var(--dsho-line);border-radius:6px;padding:7px 10px;background:var(--dsho-surface);cursor:pointer}
+    .dsho-records button,.dsho-records .dsho-select-trigger{font:inherit;color:inherit;border:1px solid var(--dsho-line);border-radius:6px;padding:7px 10px;background:var(--dsho-surface);cursor:pointer}
     .dsho-records .dsho-segmented button{border:0}
     .dsho-records-empty{padding:45px 28px;border:1px dashed var(--dsho-line);border-radius:9px;margin:18px auto 0;width:100%;max-width:760px;text-align:center}
     .dsho-records-empty h3{font-size:16px;font-weight:550}
@@ -1054,7 +1147,7 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
     .dsho-records .dsho-monitor-stages button[aria-pressed=true]{background:color-mix(in srgb,var(--dsho-accent) 10%,var(--dsho-surface))}
     .dsho-records .dsho-detail-close{border:0;background:none;padding:0 5px}
     .dsho-trace .viewbar{flex-wrap:wrap}
-    .dsho-trace .viewbar select{margin-left:auto;max-width:min(480px,100%);min-width:0}
+    .dsho-trace .viewbar .dsho-select{margin-left:auto;max-width:min(480px,100%);min-width:0}
     .dsho-trace .viewbar:has(select) .hint{display:none}
     @media(max-width:640px){
     .dsho-records{padding:20px 14px}
@@ -1063,11 +1156,11 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
     .dsho-modebar>.dsho-muted{display:none}
     .dsho-v2.is-canvas-page .dsho-v2body{padding:0 12px 14px}
     .dsho-workspace-top{gap:6px}
-    .dsho-workspace-top select{min-width:140px;max-width:100%}
+    .dsho-workspace-top .dsho-select-trigger{min-width:140px;max-width:100%}
     }
     .dsho-settings-host .dsho-v2{font-size:14px}
     .dsho-settings-host .dsho-v2body{background:var(--dsho-surface);padding-top:20px}
-    .dsho-settings-host .dsho-v2 button,.dsho-settings-host .dsho-v2 input,.dsho-settings-host .dsho-v2 select,.dsho-settings-host .dsho-v2 textarea{font-size:13px;line-height:1.5}
+    .dsho-settings-host .dsho-v2 button,.dsho-settings-host .dsho-v2 input,.dsho-settings-host .dsho-v2 .dsho-select-trigger,.dsho-settings-host .dsho-v2 textarea{font-size:13px;line-height:1.5}
     .dsho-settings-host .dsho-v2tabs button{font-size:14px;padding:14px 0}
     .dsho-settings-host .dsho-v2grid label{font-size:13px}
     .dsho-settings-host .dsho-modebar{padding-top:12px;padding-bottom:12px}
@@ -1109,14 +1202,14 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
     .dsho-identity-heading h3{margin:0}
     .dsho-identity-heading p{margin:5px 0 0}
     .dsho-identity-navigation{display:flex;align-items:center;gap:8px}
-    .dsho-identity-navigation select{width:170px}
+    .dsho-identity-navigation .dsho-select{width:170px}
     .dsho-identity-content{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:32px;overflow:auto;min-height:0;flex:1;padding:22px 2px}
     .dsho-identity-content section{min-width:0}
     .dsho-identity-content h4{font-size:14px;margin:0 0 18px}
     .dsho-identity-content .dsho-v2grid{margin:0 0 24px;gap:16px}
     .dsho-identity-basics .dsho-v2grid{grid-template-columns:1fr}
     .dsho-identity-basics textarea{min-height:72px}
-    .dsho-identity-prompt textarea{min-height:220px;line-height:1.8!important}
+    .dsho-identity-editor .dsho-identity-basics .dsho-identity-prompt textarea{min-height:260px!important;line-height:1.8!important}
     .dsho-identity-runtime{border-left:1px solid var(--dsho-line);padding-left:28px}
     .dsho-identity-runtime .dsho-v2grid{grid-template-columns:repeat(2,minmax(0,1fr))}
     .dsho-identity-runtime .dsho-v2toollist{max-height:220px}
@@ -1134,8 +1227,8 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
     .dsho-identity-heading{flex-wrap:wrap}
     .dsho-identity-navigation{width:100%}
     .dsho-identity-runtime .dsho-v2grid{grid-template-columns:1fr}
-    .dsho-identity-navigation select{flex:1}
-    .dsho-identity-prompt textarea{min-height:160px}
+    .dsho-identity-navigation .dsho-select{flex:1}
+    .dsho-identity-editor .dsho-identity-basics .dsho-identity-prompt textarea{min-height:180px!important}
     }
     .dsho-confirmation-notice{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:18px 22px;background:var(--dsho-soft);border-bottom:1px solid var(--dsho-line)}
     .dsho-confirmation-notice p{margin:5px 0 0}
@@ -1191,7 +1284,7 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
     .dsho-agent-field>span:first-child{font-size:10px;opacity:.6}
     .dsho-agent-field strong{font-size:12px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .dsho-agent-picker{flex:1 1 150px;max-width:260px}
-    .dsho-agent-picker select,.dsho-agent-history select{width:100%;min-width:0;max-width:100%;padding:5px 8px!important;font-size:12px!important;text-overflow:ellipsis}
+    .dsho-agent-picker .dsho-select-trigger,.dsho-agent-history .dsho-select-trigger{width:100%;min-width:0;max-width:100%;padding:5px 8px!important;font-size:12px!important;text-overflow:ellipsis}
     .dsho-agent-status{flex:0 1 155px;min-width:100px}
     .dsho-agent-status .dsho-live-summary{margin-top:0;font-size:10px}
     .dsho-agent-environment{flex:2 1 180px}
@@ -1213,7 +1306,7 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
     .dsho-agent-process{min-width:0;display:flex;flex-direction:column;border-right:1px solid var(--dsho-line);background:var(--dsho-soft);overflow:hidden}
     .dsho-tool-disclosure .dsho-agent-process{border:0}
     .dsho-tool-disclosure .dsho-process-scroll{max-height:230px}
-    .dsho-stage-summary select{margin-top:6px;max-width:100%}
+    .dsho-stage-summary .dsho-select{margin-top:6px;max-width:100%}
     .dsho-process-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:16px;border-bottom:1px solid var(--dsho-line);flex:none}
     .dsho-process-heading strong{font-size:13px}.dsho-process-heading>span{font-size:10px;opacity:.6;white-space:nowrap}
     .dsho-process-scroll{position:relative;min-height:0;overflow:auto;flex:1;padding:8px}
@@ -1934,13 +2027,13 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
             h('span', {className: `dsho-stage-state dsho-status-${nr.state}`}, (nr.items || []).some(entry => entry.state === 'waiting_input') ? '等待答复' : v2NodeStates[nr.state] || nr.state)),
           h('div', {className: 'dsho-stage-summary'}, h('h4', null, node?.title ?? '等待阶段记录'),
             h('span', {className: 'dsho-muted'}, node?.autoSplit ? `${items.length} 个 Agent 实例 · 最多 ${node.maxConcurrency} 个并发` : v2NodeLabels[node?.type] || '工作环节'),
-            rounds.length > 0 && h('div', null, h('select', {'aria-label': '选择执行轮次', value: historicalRound ? roundChoice : '',
+            rounds.length > 0 && h('div', null, h(Select, {'aria-label': '选择执行轮次', value: historicalRound ? roundChoice : '',
               onChange: event => {setRoundChoice(event.target.value); setInstanceId(''); setCallId(''); setToolSelection({callId: '', key: ''});}},
               h('option', {value: ''}, '最新记录'),
               rounds.map(round => h('option', {key: round.iteration, value: String(round.iteration)}, `第 ${round.iteration + 1} 轮`))))),
           item && h('div', {className: 'dsho-agent-toolbar', 'aria-label': 'Agent 执行信息'},
             h('label', {className: 'dsho-agent-field dsho-agent-picker'}, h('span', null, 'Agent'),
-              h('select', {'aria-label': '选择 Agent 实例', value: item.id, disabled: items.length < 2, onChange: event => chooseItem(event.target.value)},
+              h(Select, {'aria-label': '选择 Agent 实例', value: item.id, disabled: items.length < 2, onChange: event => chooseItem(event.target.value)},
                 items.map((entry, index) => {
                   const who = identities.get(entry.identityId);
                   const role = entry.role === 'summary' ? ' · 汇总' : entry.role === 'coordinator' ? ' · 拆分' : entry.role === 'remediation' ? ' · 补正' : '';
@@ -1958,7 +2051,7 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
                 ? h('span', {className: 'dsho-access-badge', 'data-access': access}, stageAccessLabels[access])
                 : h('strong', null, '未记录')),
             calls.length > 1 && h('label', {className: 'dsho-agent-field dsho-agent-history'}, h('span', null, '调用记录'),
-              h('select', {'aria-label': '选择实例调用', value: call?.id || '', onChange: event => {setNodeId(node?.id || ''); setCallId(event.target.value);}},
+              h(Select, {'aria-label': '选择实例调用', value: call?.id || '', onChange: event => {setNodeId(node?.id || ''); setCallId(event.target.value);}},
                 calls.map((entry, index) => h('option', {key: entry.id, value: entry.id}, `第 ${index + 1} 次 · ${v2NodeStates[entry.status] || entry.status}`))))),
           h('div', {className: 'dsho-monitor-reader dsho-monitor-detail', 'aria-label': 'Agent 实例详情'},
             !historicalRound?.outputs && !running && stageResult,
@@ -2010,7 +2103,7 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
     const rows = cliOptions(catalog);
     const known = catalogModel(catalog, value);
     // 已保存的显式 ID 只改变展示，不重写存储或请求参数。
-    return h('select', {value, onChange: e => onChange(e.target.value)},
+    return h(Select, {value, onChange: e => onChange(e.target.value)},
       h('option', {value: ''}, '沿用默认模型'),
       value && !rows.some(row => row.id === value) && h('option', {value}, known ? `${known.label}（已保存的模型 ID）` : `${value}（已保存，非原生入口）`),
       rows.map(row => h('option', {key: row.id, value: row.id, title: `${row.id}${row.resolvedModel ? ` → ${row.resolvedModel}` : ''}`}, row.label || row.name || row.id)));
@@ -2033,10 +2126,17 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
   }
   function EffortSelect({models, selection, onChange}) {
     const levels = modelEfforts(models, selection), value = selection?.reasoningEffort || '';
-    return h('select', {value, onChange: e => onChange(e.target.value)},
+    return h(Select, {value, onChange: e => onChange(e.target.value)},
       h('option', {value: ''}, levels.length ? '跟随原生默认' : '跟随默认（未报告可选强度）'),
       value && !levels.includes(value) && h('option', {value}, `${value}（已保存，当前模型未报告支持）`),
       levels.map(level => h('option', {key: level, value: level}, level)));
+  }
+  function identityPrompt(identity) {
+    const responsibility = String(identity?.responsibility ?? '').trim();
+    const prompt = String(identity?.prompt ?? '').trim();
+    if (!responsibility || prompt.includes(responsibility)) return prompt;
+    if (!prompt || responsibility.includes(prompt)) return responsibility;
+    return `${responsibility}\n\n${prompt}`;
   }
   function IdentitiesPage({data, refresh, setError}) {
     const [selected, setSelected] = useState('');
@@ -2046,7 +2146,7 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
     const [replaceWith, setReplaceWith] = useState('');
     const [toolScope, setToolScope] = useState(null);
     const identities = data?.identities ?? [];
-    const blank = () => ({name: '', responsibility: '', prompt: '', preset: '', model: {backend: 'dsh', provider: '', model: '', alias: '', reasoningEffort: ''},
+    const blank = () => ({name: '', prompt: '', preset: '', model: {backend: 'dsh', provider: '', model: '', alias: '', reasoningEffort: ''},
       tools: {dsh: [], claude: {access: 'read', verification: []}, codex: {}}});
     // 预设决定身份能看到哪些工具；切换预设时重新取候选，避免展示上一个预设的工具。
     const activePreset = form?.model?.backend === 'dsh' ? (form?.preset ?? '') : '';
@@ -2058,7 +2158,7 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
         .catch(() => {if (!stopped) setToolScope(null);});
       return () => {stopped = true;};
     }, [activePreset, form?.model?.backend]);
-    const load = item => {setSelected(item?.id ?? ''); setForm(item ? JSON.parse(JSON.stringify(item)) : blank()); setRefs(null);};
+    const load = item => {setSelected(item?.id ?? ''); setForm(item ? {...JSON.parse(JSON.stringify(item)), prompt: identityPrompt(item), responsibility: undefined} : blank()); setRefs(null);};
     const save = async () => {
       setError(''); setRefs(null);
       try {const value = await api('v2/identity/save', form); setSelected(value.identity.id); setForm(JSON.parse(JSON.stringify(value.identity))); refresh();}
@@ -2099,41 +2199,40 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
           h('button', {type: 'button', onClick: () => setForm(null)}, '返回身份库'))),
       refs && h('div', {className: 'dsho-v2notice'},
         h('p', null, '身份被流程引用，不能直接删除。可替换引用后删除：'),
-        h('select', {value: replaceWith, onChange: e => setReplaceWith(e.target.value)},
+        h(Select, {value: replaceWith, onChange: e => setReplaceWith(e.target.value)},
           h('option', {value: ''}, '不替换，取消删除'), identities.filter(item => item.id !== selected).map(item => h('option', {key: item.id, value: item.id}, item.name))),
         h('button', {type: 'button', disabled: !replaceWith, onClick: () => remove(replaceWith)}, '替换引用并删除')),
       h('div', {className: 'dsho-identity-content'},
-        h('section', {className: 'dsho-identity-basics', 'aria-label': '身份职责与提示词'},
+        h('section', {className: 'dsho-identity-basics', 'aria-label': '身份提示词配置'},
           h('h4', null, '身份与提示词'),
           h('div', {className: 'dsho-v2grid'},
             h('label', null, '名称', h('input', {value: form.name, onChange: e => setForm({...form, name: e.target.value})})),
-            h('label', {className: 'wide'}, '职责', h('textarea', {value: form.responsibility, onChange: e => setForm({...form, responsibility: e.target.value})})),
-            h('label', {className: 'wide dsho-identity-prompt'}, '预设提示词', h('textarea', {value: form.prompt, placeholder: '身份职责会与环节要求、本次目标、分配工作、上游结果一起组织', onChange: e => setForm({...form, prompt: e.target.value})})))),
+            h('label', {className: 'wide dsho-identity-prompt'}, '身份提示词', h('textarea', {value: form.prompt, placeholder: '描述身份职责、工作方式和输出要求', onChange: e => setForm({...form, prompt: e.target.value})})))),
         h('section', {className: 'dsho-identity-runtime', 'aria-label': '身份模型与工具'},
           h('h4', null, '默认模型'),
           h('div', {className: 'dsho-v2grid'},
             h('label', null, '后端',
-              h('select', {value: model.backend,
+              h(Select, {value: model.backend,
                 onChange: e => setModel({backend: e.target.value, alias: '', provider: '', model: ''})},
                 ['dsh', 'codex', 'claude-code'].map(id => h('option', {key: id, value: id}, id)))),
             h('label', null, '推理强度',
               h(EffortSelect, {models, selection: model, onChange: value => setModel({reasoningEffort: value})})),
             model.backend === 'dsh'
               ? h('label', null, 'DSH 提供方',
-                  h('select', {value: model.provider ?? '', onChange: e => setModel({provider: e.target.value, model: ''})},
+                  h(Select, {value: model.provider ?? '', onChange: e => setModel({provider: e.target.value, model: ''})},
                     h('option', {value: ''}, '使用模型服务默认'),
                     dshModels.map(group => h('option', {key: group.id, value: group.id}, group.name))))
               : null,
             model.backend === 'dsh'
               ? h('label', null, '模型',
-                  h('select', {value: model.model ?? '', onChange: e => setModel({model: e.target.value})},
+                  h(Select, {value: model.model ?? '', onChange: e => setModel({model: e.target.value})},
                     h('option', {value: ''}, '默认模型'),
                     modelOptions.map(item => h('option', {key: item.id, value: item.id}, item.name))))
               : h('label', null, '模型',
                   h(CliModelSelect, {catalog: models?.cli?.catalog?.[model.backend], value: model.model,
                     onChange: value => setModel({model: value})}))),
           model.backend === 'dsh' && h('label', null, 'Agent 预设',
-            h('select', {'aria-label': '身份 DSH Agent 预设', value: form.preset ?? '', onChange: e => setForm({...form, preset: e.target.value})},
+            h(Select, {'aria-label': '身份 DSH Agent 预设', value: form.preset ?? '', onChange: e => setForm({...form, preset: e.target.value})},
               h('option', {value: ''}, '继承当前会话（不可用时用宿主默认）'),
               presets.map(item => h('option', {key: item.id, value: item.id},
                 `${item.name || item.id}${item.isDefault ? ' · 宿主默认' : ''}${item.broken ? ' · 无法挂载' : ''}`))),
@@ -2148,9 +2247,9 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
                 ? [...(form.tools?.dsh ?? []), item.name] : (form.tools?.dsh ?? []).filter(name => name !== item.name)}})}),
             h('span', null, h('strong', null, item.name), h('span', {className: 'dsho-muted'}, item.description.slice(0, 90)))))),
           model.backend === 'claude-code' && h('div', {className: 'dsho-v2grid'},
-            h('label', null, 'Claude 访问', h('select', {value: form.tools?.claude?.access ?? 'read', onChange: e => setClaude({access: e.target.value})},
+            h('label', null, 'Claude 访问', h(Select, {value: form.tools?.claude?.access ?? 'read', onChange: e => setClaude({access: e.target.value})},
               h('option', {value: 'read'}, '只读'), h('option', {value: 'write'}, '读写'))),
-            h('label', null, 'Claude 验证授权', h('select', {value: (form.tools?.claude?.verification ?? [])[0] ?? '',
+            h('label', null, 'Claude 验证授权', h(Select, {value: (form.tools?.claude?.verification ?? [])[0] ?? '',
               onChange: e => setClaude({verification: e.target.value ? [e.target.value] : []})},
               h('option', {value: ''}, '无'), h('option', {value: 'pytest'}, 'pytest'), h('option', {value: 'typescript'}, 'typescript')))),
           model.backend === 'codex' && h('p', {className: 'dsho-muted'}, 'Codex 使用本机 CLI 的原生工具、MCP 与沙箱配置。'))),
@@ -2162,7 +2261,7 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
     const [query, setQuery] = useState('');
     const needle = query.trim().toLowerCase();
     const visible = needle
-      ? identities.filter(item => `${item.name} ${item.responsibility} ${item.prompt}`.toLowerCase().includes(needle))
+      ? identities.filter(item => `${item.name} ${identityPrompt(item)} ${item.prompt}`.toLowerCase().includes(needle))
       : identities;
     return h('aside', {className: 'dsho-identity-rail', 'aria-label': '身份列表'},
       h('div', {className: 'dsho-identity-rail-head'},
@@ -2175,7 +2274,7 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
           const detail = item.model?.alias || item.model?.model || '默认模型';
           return h('button', {key: id, type: 'button', 'data-identity-id': id,
             className: `dsho-identity-chip${active ? ' is-active' : ''}`, 'aria-current': active ? 'true' : undefined,
-            title: `${item.name}\n${item.responsibility || ''}`, onClick: () => onOpen(item)},
+            title: `${item.name}\n${identityPrompt(item)}`, onClick: () => onOpen(item)},
             h('span', {className: 'dsho-identity-chip-mark', 'aria-hidden': 'true'}, item.name.slice(0, 1)),
             h('span', {className: 'dsho-identity-chip-body'},
               h('strong', null, item.name),
@@ -2193,7 +2292,7 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
         h(IdentitiesRail, {identities, selected: current?.id, onOpen: item => setSelected(item.id), onNew: () => load(null)}),
         h('div', {className: 'dsho-identity-detail'},
           h('div', {className: 'dsho-identity-heading'},
-            h('div', null, h('h3', null, '身份库'), h('p', {className: 'dsho-muted'}, '定义职责、提示词与默认能力，在多个工作环节中复用。'))),
+            h('div', null, h('h3', null, '身份库'), h('p', {className: 'dsho-muted'}, '配置身份提示词与默认能力，在多个工作环节中复用。'))),
           current ? h(IdentityOverview, {key: current.id, item: current, onEdit: () => load(current)}) :
             h('p', {className: 'dsho-muted'}, '还没有身份，点左侧「新建」创建第一个。'))));
   }
@@ -2201,7 +2300,6 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
   function IdentityOverview({item, onEdit}) {
     const backend = item.model?.backend;
     const rows = [
-      ['职责', item.responsibility || '未填写'],
       ['后端', providerLabel(backend)],
       ['模型', item.model?.alias || item.model?.model || '默认模型'],
       ['推理强度', item.model?.reasoningEffort || '默认'],
@@ -2212,12 +2310,12 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
     ];
     return h('div', {className: 'dsho-identity-overview'},
       h('div', {className: 'dsho-identity-overview-head'},
-        h('div', null, h('h4', null, item.name), h('p', {className: 'dsho-muted'}, item.responsibility || '未填写职责')),
+        h('div', null, h('h4', null, item.name)),
         h('button', {type: 'button', className: 'primary', onClick: onEdit}, '编辑')),
       h('dl', {className: 'dsho-identity-facts'}, rows.map(([label, value]) =>
         h(React.Fragment, {key: label}, h('dt', null, label), h('dd', null, value)))),
-      h('h5', null, '预设提示词'),
-      h('pre', {className: 'dsho-identity-prompt-view'}, item.prompt || '（未填写，仅使用职责与环节要求）'));
+      h('h5', null, '身份提示词'),
+      h('pre', {className: 'dsho-identity-prompt-view'}, identityPrompt(item) || '未填写身份提示词'));
   }
   function CliModelsEditor({refresh, setError}) {
     const {data, error} = useOrchestratorData();
@@ -2293,10 +2391,10 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
           h('label', null, '单次超时(ms)', h('input', {type: 'number', min: 1000, value: form.taskTimeoutMs, onChange: e => setForm({...form, taskTimeoutMs: Number(e.target.value)})})),
           h('label', null, '卡死判定(ms)', h('input', {type: 'number', min: 0, value: form.stallTimeoutMs ?? 300000, onChange: e => setForm({...form, stallTimeoutMs: Number(e.target.value)})})),
           h('label', null, '编排会话工具',
-            h('select', {'aria-label': '编排会话工具', value: form.sessionTools ?? 'monitor', onChange: e => setForm({...form, sessionTools: e.target.value})},
+            h(Select, {'aria-label': '编排会话工具', value: form.sessionTools ?? 'monitor', onChange: e => setForm({...form, sessionTools: e.target.value})},
               h('option', {value: 'monitor'}, '只读监控（推荐）'), h('option', {value: 'write'}, '可写文件'), h('option', {value: 'full'}, '可写并可执行命令'))),
         h('p', {className: 'dsho-muted'}, '各后端通过原生协议调用，实时展示文本、工具活动与执行状态。调用持续指定时长没有进展时中断，完成清理后限次重试；0 表示关闭无响应检测。')),
-        h('p', {className: 'dsho-muted'}, '编排会话工具决定会话里那个中转 Agent 自己能调用什么：只读监控沿用 read/read_image/glob/grep/web 与协调工具；可写档放行 write/edit；命令档再放行 bash。守卫、提示词与工具清单按同一档位同步，保存后新建会话生效（已在跑或已存在的会话沿用创建时的档位）。网页业务交互与正式验收始终要求委派。'),
+        h('p', {className: 'dsho-muted'}, '编排会话工具决定会话里那个中转 Agent 自己能调用什么：只读监控沿用 read/read_image/glob/grep/web 与协调工具；可写档放行 write/edit；命令档再放行 bash。守卫、提示词与工具清单按同一档位同步，保存后新建会话生效（已在跑或已存在的会话沿用创建时的档位）。可写和命令档由协调者判断任务规模，简单操作直接完成，需要协作或独立审核时使用工作流。网页业务交互通过对应执行后端完成。'),
         h('div', {className: 'dsho-v2bar'}, h('button', {type: 'button', onClick: save}, '保存配置'))),
       h('div', {className: 'dsho-v2card'}, h('h3', null, 'DSH 原生执行核验'),
         h('p', {className: 'dsho-muted'}, '仅在真实 DSH 中运行通过的能力才视为已验收；核验结果会创建、发送一轮并释放临时 Agent。'),
@@ -2602,7 +2700,7 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
     const {edgePath, edgeMidpoint, edgeLabel} = workflowEdgeRouting(draft, nodeWidth, nodeHeight, nodeById);
     return h('div', {className: 'dsho-workspace'},
         h('div', {className: 'dsho-workspace-top'},
-          h('select', {'aria-label': '选择工作流', value: workflowId, onChange: e => {
+          h(Select, {'aria-label': '选择工作流', value: workflowId, onChange: e => {
             if (!e.target.value) {newBlank(); return;}
             if (dirty && !window.confirm('当前流程有未保存修改，切换将丢失。继续？')) return;
             setDirty(false); setWorkflowId(e.target.value);
@@ -2630,7 +2728,7 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
               draft.edges.map(edge => h(FlowEdge, {key: edge.id, edge, path: edgePath(edge),
                 midpoint: edgeMidpoint(edge), label: edgeLabel(edge), from: nodeById(edge.from), to: nodeById(edge.to), markerId: 'dsho-flow-arrow'})),
               draft.nodes.map(node => h(FlowSvgNode, {key: node.id, node, identities, width: nodeWidth, height: nodeHeight,
-                selected: sel?.id === node.id, caption: logicCaption(node),
+                selected: sel?.id === node.id,
                 onSelect: event => {event.stopPropagation(); setSel({type: 'node', id: node.id});}}))))),
         h('div', {className: 'dsho-canvas-controls'},
           h('button', {type: 'button', onClick: () => fitView()}, '适应画布'),
@@ -2673,10 +2771,10 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
               h('rect', {className: 'dsho-join-inner', 'aria-hidden': 'true', x: 6, y: 6, width: width - 12, height: height - 12, rx: 5}))
           : h('rect', {className: 'dsho-node-card', 'data-shape': ['start', 'end'].includes(type) ? 'terminator' : 'process', width, height, rx: ['start', 'end'].includes(type) ? height / 2 : 8});
   }
-  function FlowSvgNode({node, identities, width, height, selected, caption, onSelect}) {
+  function FlowSvgNode({node, identities, width, height, selected, onSelect}) {
     const detail = node.type === 'stage'
-      ? node.autoSplit ? `分工 Agent · ${identities.find(item => item.id === node.coordinatorIdentityId)?.name ?? '请选择身份'}`
-        : `负责 Agent · ${(node.identities ?? []).map(item => identities.find(identity => identity.id === item.identityId)?.name ?? '未知身份').join('、') || '请选择身份'}`
+      ? node.autoSplit ? (identities.find(item => item.id === node.coordinatorIdentityId)?.name ?? '请选择身份')
+        : ((node.identities ?? []).map(item => identities.find(identity => identity.id === item.identityId)?.name ?? '未知身份').join('、') || '请选择身份')
       : node.type === 'condition' ? node.branches.map(branch => branch.label).join(' / ')
         : node.type === 'loop' ? '满足验收条件后退出' : '';
     const access = node.type === 'stage' ? stageAccess(node) : '';
@@ -2689,7 +2787,7 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
       role: 'button', tabIndex: 0, 'aria-label': `查看环节 ${node.title}`, onKeyDown: keyActivate(onSelect),
       className: `dsho-canvas-node${selected ? ' is-selected' : ''}`,
       onPointerDown: event => event.stopPropagation(), onClick: onSelect},
-      h('title', null, [node.title, detail, accessLabel, caption].filter(Boolean).join('\n')),
+      h('title', null, [node.title, detail, accessLabel].filter(Boolean).join('\n')),
       flowNodeShape(node.type, width, height),
       h('defs', null, h('clipPath', {id: `dsho-node-text-${node.id}`}, h('rect', {x: 12, y: 6, width: width - 24, height: height - 12}))),
       node.type === 'condition' || node.type === 'loop' ? h('g', {clipPath: `url(#dsho-node-text-${node.id})`, textAnchor: 'middle'},
@@ -2697,13 +2795,10 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
         h('text', {x: width / 2, y: 57, fontSize: 14, fontWeight: 600}, [...node.title].slice(0, 16).join('')),
         h('text', {x: width / 2, y: 82, fontSize: 11, className: 'dsho-svg-muted'}, node.type === 'loop' ? `最多 ${node.maxIterations} 轮` : `${node.branches.length} 个分支`))
       : node.type === 'join' ? h('g', {clipPath: `url(#dsho-node-text-${node.id})`, textAnchor: 'middle'},
-        // 卡片化后与普通环节一致：小标签、标题、说明三段纵向居中。
         h('text', {x: width / 2, y: 26, fontSize: 10, className: 'dsho-svg-muted'}, '并行汇合'),
-        h('text', {x: width / 2, y: 55, fontSize: 15, fontWeight: 600}, node.title),
-        h('text', {x: width / 2, y: 82, fontSize: 11, className: 'dsho-svg-muted'}, caption))
+        h('text', {x: width / 2, y: 61, fontSize: 15, fontWeight: 600}, node.title))
       : ['start', 'end'].includes(node.type) ? h('g', {clipPath: `url(#dsho-node-text-${node.id})`, textAnchor: 'middle'},
-        h('text', {x: width / 2, y: 54, fontSize: 15, fontWeight: 600}, node.title),
-        h('text', {x: width / 2, y: 77, fontSize: 11, className: 'dsho-svg-muted'}, node.type === 'start' ? '接收本次目标' : '流程在此结束'))
+        h('text', {x: width / 2, y: 61, fontSize: 15, fontWeight: 600}, node.title))
       : h('g', {clipPath: `url(#dsho-node-text-${node.id})`, textAnchor: 'middle'},
         h('text', {x: 18, y: 24, textAnchor: 'start', fontSize: 10, className: 'dsho-svg-muted'},
           node.requireConfirmation ? '工作环节 · 需用户确认' : node.autoSplit ? '按清单展开' : '工作环节'),
@@ -2711,8 +2806,7 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
           h('rect', {x: width - 18 - accessWidth, y: 12, width: accessWidth, height: 18, rx: 5}),
           h('text', {x: width - 18 - accessWidth / 2, y: 24, fontSize: 10}, accessLabel)),
         h('text', {x: width / 2, y: 52, fontSize: 15, fontWeight: 600}, node.title),
-        detail && h('text', {x: width / 2, y: caption ? 74 : 81, fontSize: 12, className: 'dsho-svg-identity'}, detail),
-        caption && h('text', {x: width / 2, y: 94, fontSize: 11, className: 'dsho-svg-muted'}, caption)));
+        detail && h('text', {x: width / 2, y: 81, fontSize: 12, className: 'dsho-svg-identity'}, detail)));
   }
   /** 会话记录只读运行与调用，不在会话视图重复挂载配置编辑器。 */
   function AdvancedRecords({owner}) {
@@ -2796,7 +2890,7 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
     const closeMenu = () => {setExpanded(false); trigger.current?.focus();};
     const select = async workflowId => {
       closeMenu();
-      if (workflowId === entry?.workflowId) return;
+      if (workflowId === entry?.workflowId && !entry?.runId) return;
       setBusy(true); setError('');
       try {setEntry(await api('v2/session-entry/select', {owner: sessionId, workflowId}));}
       catch (e) {setError(e.message);} finally {setBusy(false);}
@@ -2825,7 +2919,7 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
         .dsho-workflow-trigger svg{flex:none}
         .dsho-workflow-trigger[aria-expanded=true] svg{transform:rotate(180deg)}
         .dsho-workflow-trigger:disabled,.dsho-workflow-menu button:disabled{opacity:.55;cursor:default}
-        .dsho-workflow-menu{position:absolute;inset-block-start:calc(100% + 6px);inset-inline:0;z-index:10;max-height:min(240px,32vh);overflow:auto;padding:4px;box-shadow:0 8px 20px #0002}
+        .dsho-workflow-menu{position:absolute;inset-block-end:calc(100% + 6px);inset-inline:0;z-index:10;max-height:min(240px,32vh);overflow:auto;padding:4px;box-shadow:0 8px 20px #0002}
         .dsho-workflow-menu button{display:block;width:100%;padding:8px;border:0;border-radius:var(--dsw-radius-sm,6px);background:transparent;color:inherit;font:inherit;font-size:13px;text-align:start;overflow-wrap:anywhere;cursor:pointer}
         .dsho-workflow-menu button:enabled:hover,.dsho-workflow-menu button[aria-current=true]{background:color-mix(in srgb,currentColor 8%,transparent)}
         .dsho-workflow-trigger:focus-visible,.dsho-workflow-menu button:focus-visible{outline:2px solid var(--dsw-alias-label-primary,currentColor);outline-offset:-2px}
@@ -2839,9 +2933,8 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
           body[data-dsh-claude-style][data-dsh-claude-home-layout=studio] [data-dsh-claude-part~=composer-hero]>[data-slot="conversation.input.dock"]>.dsho-workflow-entry{position:absolute;inset-block-start:50%;inset-inline:0;transform:translateY(-50%)}
         }
       `),
-      entry?.runId && openRecords
-        ? h('button', {type: 'button', style: previewButtonStyle, onClick: () => openRecords(entry.runId)}, '打开高级 AI 记录')
-        : h('div', {className: 'dsho-workflow-picker', onKeyDown: handleMenuKey,
+      entry?.runId && openRecords && h('button', {type: 'button', style: previewButtonStyle, onClick: () => openRecords(entry.runId)}, '打开高级 AI 记录'),
+      (!entry?.runId || !entry?.locked) && h('div', {className: 'dsho-workflow-picker', onKeyDown: handleMenuKey,
         onBlur: event => {if (!event.currentTarget.contains(event.relatedTarget)) setExpanded(false);}},
         h('button', {ref: trigger, type: 'button', className: 'dsho-workflow-trigger', 'aria-label': '本会话工作流',
           'aria-expanded': expanded && canSelect, disabled: !canSelect,
@@ -2905,8 +2998,7 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
             h('span', {className: 'dsho-access-badge', 'data-access': access === 'write' ? 'write' : 'read'},
               stageAccessLabels[access === 'write' ? 'write' : 'read']),
             duties && h('p', {style: textStyle}, duties),
-            identity?.responsibility && h('p', {style: textStyle}, identity.responsibility),
-            identities && h('p', {style: textStyle}, identity ? identity.prompt || '未配置身份提示词' : '身份不存在'));
+            identities && h('p', {style: textStyle}, identity ? identityPrompt(identity) || '未配置身份提示词' : '身份不存在'));
         })));
   }
   function ConversationDesign({sessionId, widenPreview}) {
@@ -3004,7 +3096,7 @@ window.__ModuleLoader__.load({id: 'dsh-local-orchestrator', factory: require => 
             midpoint: edgeMidpoint(edge), label: edgeLabel(edge), from: nodes.get(edge.from), to: nodes.get(edge.to),
             markerId: 'dsho-design-arrow', changed: draft.previous && previousEdges.get(edge.id) !== JSON.stringify(edge)})),
           workflow.nodes.map(node => h(FlowSvgNode, {key: node.id, node, identities, width: nodeWidth, height: nodeHeight,
-            selected: node.id === selected || changed(node), caption: node.type === 'join' ? '等待上游环节完成' : '', onSelect: () => {
+            selected: node.id === selected || changed(node), onSelect: () => {
               if (!detail) {
                 widenPreview?.(previewRef.current);
                 setManualZoom(null);
