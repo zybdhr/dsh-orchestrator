@@ -4,8 +4,8 @@ import {randomUUID} from 'node:crypto';
 import {V2Store, STORE_VERSION, LIMITS} from './store.js';
 import {assert, bounded, clone, collaborationWorkflow, compileWorkflow, defaultWorkflow, dynamicWorkflow, fullstackWorkflow, fullstackIdentities, legacyIdentities, now, normalizeIdentity,
   identityPrompt, normalizeModel, normalizeTools, parseStructured, validateWorkflow, workflowNodeShortTitle} from './schema.js';
-import {NativeAgentDriver, probeNative} from './native.js';
-import {BackendHub, resolveExecutionMode} from './backends.js';
+import {NativeAgentDriver} from './native.js';
+import {BackendHub} from './backends.js';
 import {RunEngine} from './runner.js';
 import {buildDraftPrompt} from './prompts.js';
 import {stringList} from './quality.js';
@@ -259,27 +259,11 @@ export class OrchestratorV2 {
     return this.template(kind);
   }
 
-  /** 真实 DSH 能力核验：创建、发送、读取、释放；结果明确标记是否实际跑通。 */
-  async probe({provider = '', model = '', cwd = '/'} = {}) {
-    // 未指定模型时沿模型服务的默认值显式传入，原生 Agent 需要具体模型才能组装提示词。
-    const target = await this.hub.resolve({backend: 'dsh', provider, model}, {backend: 'dsh'});
-    const result = await probeNative(this.ctx, {provider: target.provider, model: target.model, cwd});
-    return {...result, target: {provider: target.provider, model: target.model,
-      reasoningEffort: target.reasoningEffort, display: target.display}};
-  }
-
   async preflightTools(run, entries, target, parentAgent) {
     if (target.backend === 'dsh') {
-      const available = await this.presets();
       for (const {identity} of entries) {
-        const explicit = typeof identity.preset === 'string' ? identity.preset : '';
-        if (explicit && available.length) {
-          const row = available.find(item => item.id === explicit);
-          if (!row) throw new Error(`身份「${identity.name}」引用的 DSH 预设不存在：${explicit}`);
-          if (row.broken) throw new Error(`身份「${identity.name}」的 DSH 预设 ${explicit} 无法挂载，请先在 DSH 设置中修复`);
-        }
         // 留空表示继承父会话预设；能拿到父 Agent 时按实际继承到的预设校验，避免启动通过、运行期才被拒绝。
-        const preset = explicit || (parentAgent ? this.native.composed(parentAgent) : '');
+        const preset = await this.native.presetFor(identity.preset, parentAgent);
         if (preset && !this.native.hasSample(preset)) {
           try { await this.native.sample({preset}); } catch { /* 采样失败时退回全局候选。 */ }
         }
@@ -798,7 +782,7 @@ export class OrchestratorV2 {
       try {
         result = await this.hub.invoke({target, identity: driver, tools: [],
           access: 'read', prompt: nextPrompt, cwd: real, signal, binding: `${binding}-${attempt}`,
-          previousSession: null, parent: null, executionMode: resolveExecutionMode({config: this.config, target})});
+          previousSession: null, parent: null});
       } catch (error) {throw new Error(`AI 生成流程失败：${error.message}`);}
       try {
         const parsed = parseStructured(result.text);

@@ -1,12 +1,10 @@
-import {createRequire} from 'node:module';
-import {pathToFileURL} from 'node:url';
-import {join} from 'node:path';
 import {Transform} from 'node:stream';
 import {JsonRpcLineTransport} from '@deepseek-ai/dsh-sdk-protocol';
 import {scrubbedParentEnv} from '@deepseek-ai/dsh-subprocess';
 import {ManagedSdkProcess} from './native-sessions.js';
 import {resolveCodexRuntime} from './codex-runtime.js';
 import {EFFORTS} from './native-models.js';
+import {loadClaudeSdk, officialProviderConfig} from './dsh-provider.js';
 
 // 只投影目录元数据，错误与原生自由文本不透传到浏览器。
 export function mergeDiscoveredModels(catalog, provider, rows, source = '原生目录') {
@@ -41,7 +39,7 @@ export function mergeDiscoveredModels(catalog, provider, rows, source = '原生�
 
 /** 元数据查询不提交 prompt、不创建业务线程；逐个后端查询并严格释放 managed range。 */
 export async function discoverProviderModels(ctx, provider, {timeoutMs = 15000, querySdk, resolveRuntime = resolveCodexRuntime} = {}) {
-  const config = ctx.subagents.getProvider(provider)?.config ?? {};
+  const config = officialProviderConfig(ctx, provider);
   const controller = new AbortController();
   let child, transport, framed, query, closePrompt;
   const timer = setTimeout(() => controller.abort(new Error('模型目录查询超时')), timeoutMs);
@@ -84,13 +82,7 @@ export async function discoverProviderModels(ctx, provider, {timeoutMs = 15000, 
       }
       throw new Error('模型目录超出分页上限');
     }
-    let sdkQuery = querySdk;
-    if (!sdkQuery) {
-      const dir = ctx.get('profileContext')?.dir;
-      const require = createRequire(dir ? join(dir, 'package.json') : import.meta.url);
-      const nativeRequire = createRequire(require.resolve('@deepseek-ai/dsh-subagent-claude-code'));
-      sdkQuery = (await import(pathToFileURL(nativeRequire.resolve('@anthropic-ai/claude-agent-sdk')))).query;
-    }
+    const sdkQuery = querySdk ?? (await loadClaudeSdk(ctx)).query;
     const promptClosed = new Promise(resolve => {closePrompt = resolve;});
     async function* noPrompt() {await promptClosed;}
     query = sdkQuery({prompt: noPrompt(), options: {

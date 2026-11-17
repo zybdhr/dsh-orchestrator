@@ -7,6 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import {resolveProfile, localOrigin, resolveDshCommand} from '../.AAAtoool/shared-runtime.mjs';
 import {sharedFiles, inspectSharedFiles} from '../.AAAtoool/share-project.mjs';
+import manifest from '../package.json' with {type: 'json'};
 
 test('共享工具采用指定数据目录、profile 和端口，不绑定本机', () => {
   const root = join(tmpdir(), 'friends data');
@@ -15,7 +16,7 @@ test('共享工具采用指定数据目录、profile 和端口，不绑定本机
   assert.throws(() => resolveProfile({profile: '../invalid'}));
   assert.equal(localOrigin(4080), 'http://127.0.0.1:4080');
   assert.throws(() => localOrigin(0)); assert.throws(() => localOrigin(3080, '0.0.0.0'));
-  assert.deepEqual(resolveDshCommand({env: {PATH: ''}}).args, ['--yes', '@deepseek-ai/dsh@0.2.1-rc.2']);
+  assert.deepEqual(resolveDshCommand({env: {PATH: ''}}).args, ['--yes', `@deepseek-ai/dsh@${manifest.engines.dsh}`]);
 });
 
 test('安装和启动 dry-run 不创建 profile、不启动服务', {skip: process.platform === 'win32'}, t => {
@@ -25,6 +26,11 @@ test('安装和启动 dry-run 不创建 profile、不启动服务', {skip: proce
     const script = fileURLToPath(new URL(`../.AAAtoool/${file}`, import.meta.url));
     const output = JSON.parse(execFileSync(process.execPath, [script, '--dry-run', '--home', home, '--profile', 'friends'], {encoding: 'utf8', env: {...process.env, PATH: ''}}));
     assert.equal(output.home, home); assert(output.args.includes('friends')); assert.equal(existsSync(home), false);
+    if (file === 'install.mjs') {
+      assert(output.args.includes('--save-exact'));
+      assert(output.args.includes(`@deepseek-ai/dsh-subagent-codex@${manifest.engines.dsh}`));
+      assert(output.args.includes(`@deepseek-ai/dsh-subagent-claude-code@${manifest.engines.dsh}`));
+    }
   }
 });
 

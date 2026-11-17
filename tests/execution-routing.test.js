@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {BackendHub, resolveExecutionMode} from '../src/v2/backends.js';
+import {BackendHub} from '../src/v2/backends.js';
 import {OrchestratorV2} from '../src/v2/index.js';
 import {DshAdapter} from '../src/adapter.js';
 import {isBrowserTool} from '../src/tool-evidence.js';
@@ -15,13 +15,6 @@ function hubWith({native, adapter = {}} = {}) {
   return new BackendHub({ctx: {}, adapter: {providers: () => ['codex', 'claude-code'], execute: async args => adapter.execute?.(args) ?? {stopReason: 'completed', text: 'ok', native: args.executionMode}, ...adapter},
     native: native ?? {call: async () => ({text: 'native', toolCalls: [{name: 'bash', confirmed: true}]})}, nativeCatalog: () => ({}), modelConfig: () => []});
 }
-
-test('旧 terminal 配置及节点设置统一解析为 protocol', () => {
-  assert.equal(resolveExecutionMode({config: {}, target: {backend: 'codex'}}), 'protocol');
-  assert.equal(resolveExecutionMode({config: {executionMode: 'terminal'}, target: {backend: 'codex'}}), 'protocol');
-  assert.equal(resolveExecutionMode({node: {executionMode: 'terminal'}, config: {executionMode: 'terminal'}, target: {backend: 'codex'}}), 'protocol');
-  assert.equal(resolveExecutionMode({config: {executionMode: 'weird'}, target: {backend: 'codex'}}), 'protocol');
-});
 
 test('旧 v2 terminal 配置迁移后可保存界面配置并在重建时保留 protocol', t => {
   const root = mkdtempSync(join(tmpdir(), 'dsh-v2-config-migration-'));

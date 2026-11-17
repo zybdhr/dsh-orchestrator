@@ -22,3 +22,9 @@ export function isBrowserTool(tool) {
   if (typeof input === 'string') {try {input = JSON.parse(input);} catch {input = {};}}
   return toolEvidence(tool?.name, input)?.input.category === 'browser';
 }
+
+export function isBrowserInteraction(tool) {
+  if (typeof tool?.name !== 'string' || !isBrowserTool(tool)) return false;
+  const name = tool.name.toLowerCase().split(/__|[/.]/).at(-1);
+  return /^(?:dsh_|playwright_)?browser_(?:click|click_sequence|type|fill|fill_form|set_value|check|select|select_option|clear|key|press_key|drag|hover)$/.test(name);
+}

@@ -23,6 +23,7 @@
 !/.AAAtoool/
 /.AAAtoool/*
 !/.AAAtoool/install.mjs
+!/.AAAtoool/check-dsh-upgrade.mjs
 !/.AAAtoool/start-dsh.mjs
 !/.AAAtoool/restart-dsh.mjs
 !/.AAAtoool/shared-runtime.mjs

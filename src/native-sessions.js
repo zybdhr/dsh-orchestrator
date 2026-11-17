@@ -1,6 +1,3 @@
-import {createRequire} from 'node:module';
-import {pathToFileURL} from 'node:url';
-import {join} from 'node:path';
 import {randomUUID, createHash} from 'node:crypto';
 import {EventEmitter} from 'node:events';
 import {Transform} from 'node:stream';
@@ -8,9 +5,10 @@ import {JsonRpcLineTransport} from '@deepseek-ai/dsh-sdk-protocol';
 import {NO_START_CAPABILITIES, assertUsableCwd, settleRunResult, subprocessRunHandle} from '@deepseek-ai/dsh-subagent';
 import {scrubbedParentEnv} from '@deepseek-ai/dsh-subprocess';
 import {resolveCodexRuntime, codexErrorDetail} from './codex-runtime.js';
-import {withClaudeTools} from './claude-permissions.js';
+import {claudePermissionMode, withClaudeTools} from './claude-permissions.js';
 import {toolEvidence} from './tool-evidence.js';
 import {grantsFullWriteAccess} from './permission-context.js';
+import {loadClaudeSdk, officialProviderConfig} from './dsh-provider.js';
 
 const idValid = id => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,200}$/.test(id);
 const fail = (message, code = 'ORCHESTRATOR_SESSION_BLOCKED') => Object.assign(new Error(message), {code});
@@ -39,8 +37,7 @@ export class ManagedSdkProcess extends EventEmitter {
 
 /** 会话级提供方只服务一次 activation；每轮结束释放进程，历史由原生后端持久化。 */
 export async function createSessionProvider(ctx, provider, options, dependencies = {}) {
-  const original = ctx.subagents.getProvider(provider);
-  const config = original.config;
+  const config = officialProviderConfig(ctx, provider, {required: true});
   const c = options.continuity;
   if (!c || typeof c.binding !== 'string' || typeof c.onSession !== 'function') throw fail('缺少会话归属信息');
   const profileKey = hash({provider, config, model: options.model ?? '', effort: options.reasoningEffort ?? ''});
@@ -71,16 +68,7 @@ export async function createSessionProvider(ctx, provider, options, dependencies
     const safe = provider === 'codex' ? codexErrorDetail(error) : undefined;
     if (safe && !overflow) failure.message = safe;
   };
-  let sdk;
-  if (provider === 'claude-code') {
-    if (dependencies.query) sdk = {query: dependencies.query};
-    else {
-      const dir = ctx.get('profileContext')?.dir;
-      const require = dir ? createRequire(join(dir, 'package.json')) : createRequire(import.meta.url);
-      const nativeRequire = createRequire(require.resolve('@deepseek-ai/dsh-subagent-claude-code'));
-      sdk = await import(pathToFileURL(nativeRequire.resolve('@anthropic-ai/claude-agent-sdk')));
-    }
-  }
+  const queryClaude = provider === 'claude-code' ? dependencies.query ?? (await loadClaudeSdk(ctx)).query : undefined;
   const name = `orchestrator-${provider}-${randomUUID()}`;
   const instance = {name, capabilities: NO_START_CAPABILITIES, inheritsParentContext: false,
     async start(request) {
@@ -119,9 +107,7 @@ export async function createSessionProvider(ctx, provider, options, dependencies
           opened(sessionId);
           const env = {...scrubbedParentEnv(), ...config.env,
             ...(options.reasoningEffort ? {CLAUDE_CODE_EFFORT_LEVEL: options.reasoningEffort} : {})};
-          const permissionMode = options.writeAccess
-            ? grantsFullWriteAccess(options.permissionContext) ? 'bypassPermissions' : 'acceptEdits'
-            : options.permissionContext?.known ? 'dontAsk' : config.permissionMode;
+          const permissionMode = claudePermissionMode(options);
           const sdkOptions = {cwd: request.cwd, env, model: options.model || config.model, persistSession: true,
             ...(reusable ? {resume: prior.id} : {sessionId}), abortController: controller, permissionMode,
             settings: {autoCompactEnabled: true}, includePartialMessages: true,
@@ -138,7 +124,7 @@ export async function createSessionProvider(ctx, provider, options, dependencies
               }));
               return new ManagedSdkProcess(managed);
             }};
-          query = sdk.query({prompt: c.operation === 'compact' ? '/compact Preserve task requirements, authorization limits, modified paths, verification evidence and unresolved issues.' : request.prompt.map(b => b.text).join('\n'), options: sdkOptions});
+          query = queryClaude({prompt: c.operation === 'compact' ? '/compact Preserve task requirements, authorization limits, modified paths, verification evidence and unresolved issues.' : request.prompt.map(b => b.text).join('\n'), options: sdkOptions});
           if (!child) throw fail('Claude SDK 未通过 DSH 子进程服务创建进程');
           task = async () => {
             let terminal, didCompact = false, streamedText = false;
@@ -312,15 +298,17 @@ export async function openCodexSession({request, config, options, previous, sign
   transport.start();
   await rpc('initialize', {clientInfo: {name: 'dsh-local-orchestrator', version: '0.9.0'}, capabilities: {experimentalApi: false, requestAttestation: false}});
   transport.notify('initialized'); await guarded(transport.flush());
-  const permission = {
-    never: {approvalPolicy: 'never'},
-    'approve-for-me': {approvalPolicy: 'on-request', approvalsReviewer: 'auto_review', sandbox: 'workspace-write'},
-    'dangerously-bypass-approvals-and-sandbox': {approvalPolicy: 'never', sandbox: 'danger-full-access'},
-  }[options.writeAccess && grantsFullWriteAccess(options.permissionContext)
-    ? 'dangerously-bypass-approvals-and-sandbox' : config.permissionMode ?? 'never'];
-  if (!permission) throw fail('不支持的 Codex 权限模式');
+  const mode = config.permissionMode ?? 'never';
+  if (!['never', 'approve-for-me', 'dangerously-bypass-approvals-and-sandbox'].includes(mode)) {
+    throw fail('不支持的 Codex 权限模式');
+  }
+  const sandbox = !options.writeAccess ? 'read-only'
+    : grantsFullWriteAccess(options.permissionContext) ? 'danger-full-access' : 'workspace-write';
+  const approval = mode === 'approve-for-me' && sandbox === 'workspace-write'
+    ? {approvalPolicy: 'on-request', approvalsReviewer: 'auto_review'}
+    : {approvalPolicy: 'never'};
   const opened = await rpc(previous ? 'thread/resume' : 'thread/start', {
-    cwd: request.cwd, ...permission, ...(options.model || config.model ? {model: options.model || config.model} : {}),
+    cwd: request.cwd, sandbox, ...approval, ...(options.model || config.model ? {model: options.model || config.model} : {}),
     ...(previous ? {threadId: previous.id} : {ephemeral: false}),
   });
   threadId = opened.thread?.id;

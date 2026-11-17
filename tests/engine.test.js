@@ -178,9 +178,15 @@ test('总调用预算阻止无限返工；配置会在重启后保留', async t 
 });
 test('适配器使用 caller 结果、隔离上下文并在取消后释放句柄', async () => {
   let disposed = 0, spec;
-  const adapter = new DshAdapter({subagents: {list: () => ['codex'], getProvider: () => ({inheritsParentContext: false}), startActivation: async s => {spec = s; return {childId: 'child', result: Promise.resolve({stopReason: 'completed', output: [{type: 'text', text: 'ok'}]}), dispose: async () => {disposed++;}};}}}, {configureProvider: async () => ({name: 'codex-test', dispose() {}})});
-  const result = await adapter.execute({provider: 'codex', parent: {}, cwd: '/tmp', prompt: 'task', signal: new AbortController().signal, label: 'test'});
-  assert.equal(result.text, 'ok'); assert.equal(spec.delivery, 'caller'); assert.equal(disposed, 1);
+  const parent = {}, signal = new AbortController().signal;
+  const adapter = new DshAdapter({subagents: {getProvider: name => name === 'codex' ? {name, inheritsParentContext: false} : undefined,
+    startActivation: async s => {spec = s; return {childId: 'child', result: Promise.resolve({stopReason: 'completed', output: [{type: 'text', text: 'ok'}]}), dispose: async () => {disposed++;}};}}}, {configureProvider: async () => ({name: 'codex-test', dispose() {}})});
+  const result = await adapter.execute({provider: 'codex', parent, cwd: '/tmp', prompt: 'task', signal, label: 'test'});
+  assert.equal(result.text, 'ok');
+  assert.deepEqual(Object.keys(spec).sort(), ['provider', 'label', 'parent', 'cwd', 'prompt', 'signal', 'delivery'].sort());
+  assert.equal(spec.provider, 'codex-test'); assert.equal(spec.label, 'test'); assert.equal(spec.parent, parent);
+  assert.equal(spec.cwd, '/tmp'); assert.deepEqual(spec.prompt, [{type: 'text', text: 'task'}]);
+  assert.equal(spec.signal, signal); assert.equal(spec.delivery, 'caller'); assert.equal(disposed, 1);
 });
 test('清理失败必须停止调度，不能泄漏后继续启动', async t => {
   const {engine, create, calls} = fixture(t, async () => {const e = new Error('cleanup failed'); e.code = 'ORCHESTRATOR_CLEANUP_FAILED'; throw e;});

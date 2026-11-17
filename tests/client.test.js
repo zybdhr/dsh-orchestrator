@@ -232,12 +232,15 @@ test('运行策略不提供 CLI 执行方式选择', () => {
   const page = f.React.createElement(f.slots.find(slot => slot.options.name === 'settings.section').component);
   f.render(page);
   f.click(node => node.type === 'button' && node.props.role === 'tab' && node.props.children?.[1] === '执行环境');
-  f.render(page);
+  const environment = f.render(page);
+  assert(environment.includes('刷新模型与能力'));
+  assert(!environment.includes('统一模型列表'));
   f.click(node => node.type === 'button' && f.content(node) === '运行策略');
   const text = f.render(page);
   assert(text.includes('编排会话工具'), '其他运行策略仍然显示');
   assert(!text.includes('CLI 执行方式'));
   assert(!text.includes('可见终端'));
+  assert(!text.includes('DSH 原生执行核验'));
 });
 
 test('身份库为左侧矮长条堆叠、右侧常驻详情，点击长条切换而不整页跳转', () => {
@@ -247,7 +250,7 @@ test('身份库为左侧矮长条堆叠、右侧常驻详情，点击长条切�
       {id: 'id-b', name: '后端实现', responsibility: '实现接口', prompt: '只改后端', model: {backend: 'claude-code', model: 'fable', alias: '', reasoningEffort: ''}, tools: {claude: {access: 'write'}}},
     ],
     models: {dsh: {available: false, groups: []}, cli: {aliases: [], catalog: {}}}};
-  const f = harness(state, {sidebar: true});
+  const f = harness(state, {sidebar: true, identityInitialForm: null});
   const page = f.React.createElement(f.slots.find(slot => slot.options.name === 'settings.section').component);
   f.render(page);
   f.click(node => node.type === 'button' && node.props.role === 'tab' && node.props.children?.[1] === '身份库');

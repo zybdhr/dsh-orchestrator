@@ -13,9 +13,6 @@ export const CAPABILITIES = Object.freeze({
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
-/** 所有后端统一使用原生协议。 */
-export const resolveExecutionMode = () => 'protocol';
-
 /** 统一执行入口：能力查询、目标模型解析、调用与资源释放；后端差异显式标记。 */
 export class BackendHub {
   constructor({ctx, adapter, native, nativeCatalog, modelConfig}) {

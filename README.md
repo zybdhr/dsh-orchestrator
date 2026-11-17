@@ -2,7 +2,7 @@
 
 供朋友通过 Git 协作、本地安装的 DSH 插件。在 DSH「设置 → 多 Agent 编排」中集中管理身份、流程画布、运行与模型，支持 DSH 原生 Agent、Codex CLI 和 Claude Code CLI 三种执行后端。
 
-当前共享版为 **0.22.0**，DSH 适配版本为 **0.2.1-rc.2**。项目尚未选定开源许可证；不发布 npm，`private: true` 防止误发布。各人使用自己的账号和本机配置。
+当前共享版为 **0.22.0**，支持 **DSH 0.2.2-rc.3** 与同版本的官方 Codex、Claude Code 子 Agent 插件。项目尚未选定开源许可证，未发布 npm，`private: true` 防止误发布。各人使用自己的账号和本机配置。
 
 ## 能做什么
 
@@ -28,7 +28,7 @@
 
 ## 环境
 
-建议 Node.js 24、npm、DSH 0.2.1-rc.2。DSH 原生 Agent 后端直接使用宿主的模型服务和工具注册表；使用 Codex / Claude Code 后端时还需分别安装并登录对应 CLI，且 DSH 启动 PATH 应能找到 `codex` 和 `claude`，Shell 中的 `cc` 等别名不能代替底层可执行文件。
+建议使用 Node.js 24。源码依赖由 npm 安装，DSH 的插件命令需要在 PATH 中找到 pnpm。DSH 原生 Agent 后端使用宿主的模型服务和工具注册表。使用 Codex 或 Claude Code 后端还需准备对应的账号和 CLI，并确认 DSH 的启动环境能找到可执行文件。
 
 本机集成验证环境为 Linux；macOS / Windows 尚未完成原生集成验证。CLI 和 DSH 接口更新后需要重新检查兼容性。
 
@@ -47,20 +47,17 @@ npm run pack
 
 安装包固定输出到 `dist/`，历史版本一并留在该目录以便回滚；`dist/` 不进版本库。
 
-首次使用 DSH 时，先启动一次并正常退出，以完成自己的 web profile 初始化：
+DSH 的插件命令会在首次安装时初始化 Web profile。使用固定版本安装两个官方后端和编排插件。
 
 ```sh
-npx @deepseek-ai/dsh@0.2.1-rc.2 web --no-open
+npx @deepseek-ai/dsh@0.2.2-rc.3 plugin --profile web add --save-exact \
+  @deepseek-ai/dsh-subagent-codex@0.2.2-rc.3 \
+  @deepseek-ai/dsh-subagent-claude-code@0.2.2-rc.3 \
+  ./dist/dsh-local-orchestrator-0.22.0.tgz
+npx @deepseek-ai/dsh@0.2.2-rc.3 web
 ```
 
-使用 DSH 原生插件入口安装生成的包，然后正常启动：
-
-```sh
-npx @deepseek-ai/dsh@0.2.1-rc.2 plugin --profile web add ./dist/dsh-local-orchestrator-0.22.0.tgz --save-exact
-npx @deepseek-ai/dsh@0.2.1-rc.2 web
-```
-
-也可在 Linux 等 POSIX 环境使用带备份的可选安装器：
+已有 Web profile 时，也可在 Linux 等 POSIX 环境使用带备份的安装器。
 
 ```sh
 node .AAAtoool/install.mjs --profile web
@@ -72,11 +69,13 @@ node .AAAtoool/install.mjs --profile web --upgrade
 
 DSH 登录入口以启动时实际打印的完整 URL 为准。内置浏览器与系统浏览器可能不共享 Cookie；看到 authentication required 时，重新在目标浏览器打开该次启动的登录 URL。不要将带 token 的地址提交到仓库。
 
+升级宿主或官方插件前执行 `npm run check:dsh-upgrade`，并按[升级与恢复步骤](.AAAdooc/COMPATIBILITY.md#升级与恢复)核对所用后端。
+
 ## 使用
 
 1. 安装后完整重启 DSH，打开「设置 → 多 Agent 编排」。对话中使用协调工具时，选择“多 Agent 编排”模式。
 2. 在“身份库”维护提示词、默认模型、DSH Agent 预设与工具；身份被流程引用时，删除需先替换引用。
-3. 在“执行环境 → 连接与模型”确认模型候选和别名；在“运行策略”设置并发、超时、编排会话工具与运行核验。CLI 调用需要 DSH 原生激活接口，缺少接口时明确报告错误。
+3. 在“执行环境 → 连接与模型”确认模型候选和别名；在“运行策略”设置并发、超时、编排会话工具。CLI 调用需要 DSH 原生激活接口，缺少接口时明确报告错误。
 4. 在“工作流 → 设计”制作流程，或从“模板与更多”载入固定并行、动态展开及审核返工模板。可保存未完成草稿；校验会定位问题，启动时仍完整校验结构与后端能力。
 5. 回到新会话，选择“多 Agent 编排”模式，在输入区选择已有工作流，然后直接发送本次目标。只读监控档由首条目标自动启动流程。可写和命令档先由协调者判断是否需要工作流，例如具备命令权限时可直接启动服务并检查状态。运行期间的后续消息用于协调与确认，完成后可在同一会话继续处理任务。会话输入区可查看进度、确认成果或控制运行，“高级 AI 记录”保留完整证据。设置中的运行表单保留为手动入口。
 
@@ -98,7 +97,7 @@ Claude 选择器优先展示用户配置的主模型入口；别名、解析后 
 
 ## 验证状态
 
-既有版本已在 DSH 0.2.1-rc.2 验证原生 Agent 创建、发送、读取、释放、工具作用域及单环节真实运行。本次 UI 接入使用隔离示例验证页面交互；动态展开 2/8 项、汇总调用、草稿持久化与启动拒绝、记录会话隔离由自动化测试覆盖，不将示例截图视为真实模型运行证明。
+宿主升级检查在隔离的 Web profile 中安装编排包，核对认证和三个后端的能力查询。DSH 原生 Agent 与 Codex 的执行、权限、取消、会话恢复和资源释放使用确定性响应测试。实际 CLI、模型与账号权限按升级步骤核验。
 
 DSH 预设决定 Agent 可见的工具与提示词段落：编排为每个 DSH 原生 Agent 挂载身份选择的 Agent 预设；身份留空时继承父会话当前预设（与 DSH 自带子代理一致），父会话不可用（如设计期采样）时回退宿主默认预设。编排会话本身默认跑在只读监控预设（`read`、`read_image`、glob/grep、web 与编排协调工具），需要写文件的身份请显式选择 `standard`；那个中转 Agent 自己能不能写文件/执行命令，由「运行策略 → 编排会话工具」的三档决定：预设由组合层声明并挂全工具，工具模块在创建会话时读取档位收窄。宿主不向插件暴露 `agentPresets`，因此不能在运行时重新注册预设。身份里的工具勾选只能在该预设作用域内收窄，留空等于不授权任何工具；预设清单和候选工具在身份表单中可见，启动前会按实际继承到的预设校验，不把不匹配的工具拖到运行期才拒绝。宿主默认 `minimal` 预设只提供 `bash` 与 `read_image`。流程校验、条件分支、汇合跳过、循环退出与耗尽、并发上限、读写互斥、暂停恢复等仍由自动化测试覆盖。
 

@@ -1,11 +1,10 @@
-import {EFFORTS, normalizeModelsConfig} from '../native-models.js';
+import {EFFORTS} from '../native-models.js';
 import {normalizeContract} from './quality.js';
 
 export const LIMITS = Object.freeze({name: 200, prompt: 24000, text: 8000, nodes: 64, edges: 128, branches: 8, bindings: 8, duties: 2000, output: 16000});
 export const MODEL_BACKENDS = Object.freeze(['dsh', 'codex', 'claude-code']);
 export const NODE_TYPES = Object.freeze(['start', 'stage', 'condition', 'join', 'loop', 'end']);
 export const NODE_STATES = Object.freeze(['pending', 'running', 'waiting', 'completed', 'skipped', 'blocked', 'failed', 'interrupted', 'cancelled']);
-export const RUN_STATES = Object.freeze(['pending', 'running', 'paused', 'blocked', 'completed', 'failed', 'cancelled']);
 export const CONDITION_OPS = Object.freeze(['eq', 'ne', 'includes', 'not_includes', 'gt', 'gte', 'lt', 'lte', 'truthy', 'falsy', 'exists']);
 export const ACCESS = Object.freeze(['read', 'write']);
 
@@ -651,9 +650,4 @@ export function legacyIdentities(config = {}) {
   ];
   return rows.map(([name, responsibility, prompt, alias]) => normalizeIdentity({name, responsibility, prompt,
     model: model(alias), tools: {dsh: [], claude: {access: ['开发实现', '测试验证'].includes(name) ? 'write' : 'read', verification: []}, codex: {}}}));
-}
-
-/** 兼容旧模型配置，只读用于迁移，不写回旧 settings。 */
-export function legacyModelCatalog(config = {}) {
-  return normalizeModelsConfig(config.models ?? {});
 }

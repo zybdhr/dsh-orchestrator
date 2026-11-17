@@ -21,6 +21,10 @@ test('监控协调者允许明确的读取和浏览导航，拒绝业务操作�
   for (const url of ['javascript:alert(1)', 'file:///etc/passwd', 'data:text/html,test', 'not-a-url', undefined]) assert.match(guard({name: 'dsh_browser_open', arguments: {url}}), /HTTP\/HTTPS/);
   assert.equal(guard({name: 'working_directory', arguments: {}}), undefined);
   assert.match(guard({name: 'working_directory', arguments: {cd: '/another-project'}}), /不能直接切换目录/);
+  assert.match(guard({name: 'dsh_browser_click'}), /委派给具备相应权限和工具的工作流/);
+  assert.doesNotMatch(guard({name: 'dsh_browser_click'}), /orchestrator_(create|run)\b/);
+  assert.match(GUIDANCE, /已选工作流时[^\n]*orchestrator_flow_start 或 orchestrator_flow_run/);
+  assert.match(GUIDANCE, /已有旧任务图的会话[^\n]*orchestrator_status[^\n]*orchestrator_run/);
   assert(GUIDANCE.includes('不会自动传给 Codex/Claude CLI'));
 });
 
@@ -64,7 +68,14 @@ test('没有全局写入口时不提交宿主不接受的空过滤器', () => {
 });
 
 test('正式适配器只展示并允许 Codex 和 Claude Code，不允许其他后端绕行', async () => {
-  const adapter = new DshAdapter({subagents: {list: () => ['codex', 'claude-code', 'fork', 'other']}});
+  const providers = new Map([
+    ['codex', {name: 'codex', inheritsParentContext: false}],
+    ['fork', {name: 'fork', inheritsParentContext: false}],
+    ['other', {name: 'other', inheritsParentContext: false}],
+  ]);
+  const adapter = new DshAdapter({subagents: {getProvider: name => providers.get(name)}});
+  assert.deepEqual(adapter.providers(), ['codex']);
+  providers.set('claude-code', {name: 'claude-code', inheritsParentContext: false});
   assert.deepEqual(adapter.providers(), ['codex', 'claude-code']);
   await assert.rejects(adapter.execute({provider: 'other'}), /只允许/);
 });

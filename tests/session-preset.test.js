@@ -22,7 +22,7 @@ test('编排预设 id 判定覆盖三档，避免新会话看不到编排模式'
   assert.equal(isOrchestratorPreset(null), false);
 });
 
-test('组合层只声明一条编排预设，工具全量挂上、由插件档位收窄', () => {
+test('插件只注册一个新会话预设', () => {
   assert.equal((presetYaml.match(/name: '@deepseek-ai\/dsh-agent-preset'/g) ?? []).length, 1);
   assert(presetYaml.includes('id: orchestrator'));
   // 工具全挂：写工具与 shell 都在预设里，实际放行由 tools 模块按设置档位决定

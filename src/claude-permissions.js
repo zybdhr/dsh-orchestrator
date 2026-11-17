@@ -1,3 +1,10 @@
+import {grantsFullWriteAccess} from './permission-context.js';
+
+export function claudePermissionMode({writeAccess = false, permissionContext} = {}) {
+  if (!writeAccess) return 'dontAsk';
+  return grantsFullWriteAccess(permissionContext) ? 'bypassPermissions' : 'acceptEdits';
+}
+
 /** 文件读取与状态检查不需要写权限；测试工具按任务声明追加。 */
 export const CLAUDE_READ_TOOLS = Object.freeze([
   'Read', 'Glob', 'Grep', 'Bash(git status:*)', 'Bash(git diff:*)',
@@ -32,7 +39,7 @@ export function withClaudeTools(spec, {writeAccess = false, verification = [], s
   const index = spec.argv?.indexOf('--permission-mode') ?? -1;
   const mode = index >= 0 ? spec.argv[index + 1] : undefined;
   const expected = permissionMode ?? (writeAccess ? 'acceptEdits' : undefined);
-  if (index < 0 || (writeAccess && expected && mode !== expected)) throw new Error('Claude Code 参数接口发生变化，拒绝忽略权限设置');
+  if (index < 0 || (expected && mode !== expected)) throw new Error('Claude Code 参数接口发生变化，拒绝忽略权限设置');
   if (spec.argv.includes('--allowedTools') || spec.argv.includes('--allowed-tools')) throw new Error('Claude Code 已设置工具许可，需要核对原生接口后合并');
   if (!Array.isArray(verification) || verification.some(v => !Object.hasOwn(VERIFICATION_TOOLS, v))) throw new Error('未知验证工具');
   const writeRules = scopedClaudeWriteRules(scope);

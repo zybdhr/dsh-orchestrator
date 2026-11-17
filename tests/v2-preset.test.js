@@ -10,13 +10,15 @@ const DSH_TOOLS = {
   minimal: [{name: 'bash', description: '执行命令'}, {name: 'read_image', description: '看图'}],
 };
 
-function fixture() {
+function fixture(standardTools = DSH_TOOLS.standard) {
+  const toolsByPreset = {...DSH_TOOLS, standard: standardTools};
   const log = [];
   let mounted = '';
   const presets = {
     async resolve(id) {
       if (id === undefined) return {id: 'minimal'};
-      if (Object.hasOwn(DSH_TOOLS, id)) return {id};
+      if (id === 'broken') return {id, broken: 'child plugin failed'};
+      if (Object.hasOwn(toolsByPreset, id)) return {id};
       throw new Error(`Unknown agent preset: ${id}`);
     },
     defaultId: 'minimal',
@@ -31,7 +33,7 @@ function fixture() {
   };
   const agentCtx = {
     tools: {
-      schemas: () => DSH_TOOLS[mounted] ?? [{name: 'bash', description: '执行命令'}],
+      schemas: () => toolsByPreset[mounted] ?? [{name: 'bash', description: '执行命令'}],
       restrict: value => log.push({kind: 'restrict', value}),
       guard: fn => log.push({kind: 'guard', fn}),
     },
@@ -65,6 +67,21 @@ function fixture() {
 }
 
 const parentOn = preset => ({ctx: {get: name => name === 'agentPresets' ? {composedPreset: () => preset} : undefined}});
+
+test('编排会话的验收 Agent 使用标准预设，并按身份授权浏览器操作', async () => {
+  const {ctx, log} = fixture([{name: 'dsh_browser_click'}, {name: 'dsh_browser_key'}, {name: 'write'}]);
+  const driver = new NativeAgentDriver(ctx);
+  await driver.call({prompt: '点击提交', identity: {}, target: {}, tools: ['dsh_browser_click'],
+    access: 'read', cwd: '/tmp/project', parent: parentOn('orchestrator')});
+
+  assert.equal(log.find(entry => entry.kind === 'mount')?.id, 'standard');
+  assert.deepEqual(log.find(entry => entry.kind === 'restrict')?.value, {deny: ['dsh_browser_key', 'write']});
+  const guard = log.find(entry => entry.kind === 'guard').fn;
+  assert.equal(guard({name: 'dsh_browser_click'}), undefined);
+  assert.match(guard({name: 'dsh_browser_key'}), /不在当前身份授权范围内/);
+  assert.equal(await driver.presetFor('orchestrator'), 'standard');
+  assert.equal(await driver.presetFor('workflow-executor'), 'standard');
+});
 
 test('身份保存 DSH 预设；留空表示继承父会话，更新时保留原值', () => {
   const base = {name: '实现', responsibility: '实现接口', prompt: '只改后端', model: {backend: 'dsh'}, tools: {dsh: ['bash']}};
@@ -152,6 +169,9 @@ test('继承预设时按父会话实际预设校验工具，避免启动通过�
   await assert.rejects(OrchestratorV2.prototype.preflightTools.call(service, {}, entries, {backend: 'dsh'}, parentOn('minimal')),
     /工具不在 DSH 预设 minimal 中：write/);
   await OrchestratorV2.prototype.preflightTools.call(service, {}, entries, {backend: 'dsh'}, parentOn('standard'));
+  await OrchestratorV2.prototype.preflightTools.call(service, {}, entries.map(entry => ({
+    ...entry, identity: {...entry.identity, preset: 'workflow-executor'},
+  })), {backend: 'dsh'}, parentOn('orchestrator'));
 
   const explicit = [{identity: {name: '开发', preset: 'broken', tools: {dsh: []}}, access: 'write'}];
   await assert.rejects(OrchestratorV2.prototype.preflightTools.call(service, {}, explicit, {backend: 'dsh'}, parentOn('standard')),

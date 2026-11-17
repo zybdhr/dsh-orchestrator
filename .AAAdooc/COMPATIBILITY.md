@@ -2,7 +2,9 @@
 
 | 项目 | 当前要求 |
 | --- | --- |
-| DSH | 使用公共插件、Agent、activation、子进程、模型目录和认证接口；依赖版本以 `package.json` 为准 |
+| DSH | `@deepseek-ai/dsh@0.2.2-rc.3` |
+| 官方子 Agent 插件 | `@deepseek-ai/dsh-subagent-codex@0.2.2-rc.3`、`@deepseek-ai/dsh-subagent-claude-code@0.2.2-rc.3` |
+| DSH 开发依赖 | `package.json` 和 `package-lock.json` 固定为 `0.2.2-rc.3` |
 | Node.js | 22 及以上，建议使用 Node.js 24 |
 | Codex CLI | DSH 启动环境的 PATH 能找到用户已安装并登录的 `codex` |
 | Claude Code | DSH 启动环境能找到 `claude`，使用所安装提供方配套的 Claude Agent SDK |
@@ -31,7 +33,7 @@ DSH 结果格式补正在原会话中执行，全部工具被禁用；补正后�
 
 ## 权限与资源释放
 
-身份选择的 DSH Agent 预设决定可见工具和提示词；身份未选择预设时继承父会话预设，设计期采样使用宿主默认预设。身份工具清单通过 `restrict` 和 `guard` 限制，未授权工具被拒绝。
+身份选择的 DSH Agent 预设决定候选工具和提示词。身份未选择预设时继承父会话预设。编排会话的子 Agent 使用宿主标准预设，再按身份工具清单限制可用工具。设计期采样使用宿主默认预设。
 
 CLI 使用各自的原生权限机制。写入工作项只有在父会话明确授予完全权限且审批策略为 `never` 时继承该授权，只读工作项保持只读。协议后端拒绝未经授权的交互请求，不修改全局 CLI 配置。
 
@@ -50,3 +52,24 @@ CLI 使用各自的原生权限机制。写入工作项只有在父会话明确�
 编排数据默认位于当前用户 DSH 数据目录的 `orchestrator`，支持 `DSH_HOME` 与插件 `dataDir`。Codex 和 Claude 配置分别遵循 `CODEX_HOME`、`CLAUDE_CONFIG_DIR`。正式插件不固定用户名、账号、业务路径或网关地址。
 
 提交前执行 `npm test`、`npm run check:share` 和差异格式检查。真实模型集成与浏览器操作需要在使用者自己的 DSH 环境验证，并分别记录测试、安装、服务启动和实际界面检查的结果。
+
+## 升级与恢复
+
+1. 在独立检出目录更新 `package.json` 的 `engines.dsh`、DSH peer dependencies 和锁文件。安装候选 DSH 到独立位置，保留当前可用的 DSH 入口。官方子 Agent 插件随候选宿主使用同一确切版本。
+2. 运行以下命令。升级检查会重新打包编排插件，在 `work/verification/dsh-upgrade-*` 创建独立数据目录和 Web profile，并以回环地址和临时端口启动 DSH。检查在任务运行中终止第一个测试进程，再用同一目录启动第二个进程验证恢复。结束时停止第二个进程，输出检查结果及诊断目录。
+
+   ```sh
+   npm ci --ignore-scripts
+   npm test
+   npm run check:dsh-upgrade -- --dsh-bin "$CANDIDATE_DSH_BIN"
+   npm run check:share
+   git diff --check
+   ```
+
+3. 在独立的 Web profile 配置日常使用的 CLI 与账号。打开「设置 → 多 Agent 编排 → 执行环境」，确认后端与模型目录可用。用临时项目对每个实际启用的后端运行小型只读工作流，检查结果和会话记录。取消一项正在运行的任务，再从暂停的流程恢复一项任务，确认会话与权限符合预期。使用写权限时，只在临时项目检查写入结果和授权。自动检查的确定性响应用于验证宿主接口和协议，账号和真实模型的行为在这一步确认。
+4. 检查通过后，等待日常环境的活动任务结束，正常停止 DSH。用仅当前用户可读的目录保存旧 DSH 入口对应的确切版本、旧编排安装包、整个 `DSH_HOME`，以及放在该目录之外的编排 `dataDir`。保留原 Web profile 的 manifest、锁文件、配置和已安装依赖。使用验证时生成的安装包更新日常 profile，再启动经过验证的 DSH 入口，登录后核对能力查询和历史流程。
+5. 若升级后需要回退，先停止新宿主，把升级后的数据目录移到另一个位置以保留诊断和新增记录，再把备份恢复到原路径，并用旧 DSH 入口启动旧 profile。登录后检查能力查询、未完成流程和会话历史。恢复到备份时点后，升级期间新增的记录仍留在移出的目录中。
+
+### 官方后端接口
+
+编排通过 `subagents.getProvider()` 发现已启用后端，通过 `startActivation()` 执行。rc3 的公开提供方接口没有返回实例配置或按调用设置 CLI 模型与推理强度的方法。工作流和旧任务引擎都使用编排的持续会话实现，并通过 [dsh-provider.js](../src/dsh-provider.js) 读取官方实例的配置。适配器的单次调用兼容路径通过官方插件的 `apply()` 构造临时实例。升级检查会核对两种官方实例的临时注册与释放。

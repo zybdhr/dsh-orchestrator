@@ -1,6 +1,9 @@
 import {randomUUID} from 'node:crypto';
 import {assert, bounded, identityPrompt} from './schema.js';
+import {isOrchestratorPreset} from './session-preset.js';
 import {DSH_WRITE_TOOLS, dshAllowedTools, toolEvidence} from '../tool-evidence.js';
+
+const executionPreset = id => isOrchestratorPreset(id) || id === 'workflow-executor' ? 'standard' : id;
 
 /**
  * 去掉提示词开头的身份提示词段。
@@ -79,11 +82,15 @@ export class NativeAgentDriver {
    * 解析身份应挂载的预设。
    * 显式填写预设时按 id 解析，不存在或无法挂载就明确报错，不静默退化成“只有全局工具”；
    * 留空表示继承父会话当前预设，父会话不可用（如设计期采样）时回退宿主默认预设。
+   * 编排协调者的子 Agent 使用宿主标准预设，由身份配置限制工具。
    */
   async presetFor(requested, parent) {
     const presets = this.presets();
     if (!presets) return '';
-    const wanted = typeof requested === 'string' ? requested.trim() : '';
+    const inherited = this.composed(parent);
+    const explicit = typeof requested === 'string' ? requested.trim() : '';
+    const wanted = executionPreset(explicit || inherited);
+    if (!explicit && wanted === inherited && wanted) return wanted;
     if (wanted) {
       let resolved;
       try {
@@ -94,11 +101,9 @@ export class NativeAgentDriver {
       if (resolved?.broken !== undefined && resolved?.broken !== null) throw new Error(`DSH 预设 ${wanted} 无法挂载：${bounded(resolved.broken, 200)}`);
       return typeof resolved?.id === 'string' ? resolved.id : wanted;
     }
-    const inherited = this.composed(parent);
-    if (inherited) return inherited;
     try {
       const resolved = await presets.resolve(undefined);
-      return typeof resolved?.id === 'string' ? resolved.id : '';
+      return typeof resolved?.id === 'string' ? executionPreset(resolved.id) : '';
     } catch {
       return '';
     }
@@ -206,7 +211,7 @@ export class NativeAgentDriver {
       // 预设决定 Agent 能看到的工具与提示词段落；不挂载时只有全局工具。
       if (presetId && presets?.mount) await presets.mount(agentCtx, presetId);
       const visible = agentCtx.tools?.schemas?.(agent) ?? agentCtx.tools?.schemas?.() ?? [];
-      this.remember(visible);
+      this.remember(presetId, visible);
       // 身份提示词作为独立 system prompt 段挂载；因此下面的用户消息只保留流程内容，
       // 不再重复身份设定（见 stripIdentitySection）。
       if (identityPrompt(identity)) agentCtx.systemPrompt.section({name: 'dsho-identity', order: 60, text: identityPrompt(identity)});
@@ -263,18 +268,22 @@ export class NativeAgentDriver {
 }
 
 function readAssistant(events) {
-  let text = '', toolCalls = [], usage, stopReason = 'stop';
+  let text = '', usage, stopReason = 'stop';
+  const pending = new Map(), toolCalls = [];
   for (const event of events) {
     const data = event?.data ?? {};
     const message = data.message ?? event?.message;
+    if (event?.type === 'tool/call' && typeof data.callId === 'string') {
+      const tool = toolEvidence(data.name, data.arguments);
+      if (tool) pending.set(data.callId, tool);
+    } else if (event?.type === 'tool/result' && typeof message?.toolCallId === 'string') {
+      const tool = pending.get(message.toolCallId);
+      pending.delete(message.toolCallId);
+      if (tool && !message.isError) toolCalls.push(tool);
+    }
     if (message?.role === 'assistant' && Array.isArray(message.content)) {
       const assistant = message.content.filter(block => block?.type === 'text').map(block => block.text).join('\n').trim();
       if (assistant) text = assistant;
-      for (const block of message.content) if (block?.type === 'tool-call') {
-        // 原生事件里的 tool-call 表示 Agent 已发起调用；补上统一证据标记参与浏览器验收。
-        const evidence = toolEvidence(block.name, block.arguments);
-        if (evidence) toolCalls.push({...evidence, confirmed: true});
-      }
       if (data.usage) usage = data.usage;
     }
     if (data.interrupted === true) stopReason = 'interrupted';
@@ -287,17 +296,4 @@ function readAssistant(events) {
     }
   }
   return {text, toolCalls: toolCalls.slice(-100), usage, stopReason};
-}
-
-/** 最小链路探针：创建、发一轮、读取输出、释放；用于真实 DSH 能力核验。 */
-export async function probeNative(ctx, {provider = '', model = '', cwd = '/'} = {}) {
-  const driver = new NativeAgentDriver(ctx);
-  assert(driver.available, '当前 DSH 未提供原生 Agent 工厂');
-  const started = Date.now();
-  const result = await driver.call({
-    prompt: '请只回复两个字母：OK', identity: {prompt: 'You are a capability probe.'},
-    target: {provider, model}, tools: [], cwd: cwd || '/', signal: undefined,
-  });
-  return {ok: result.text.trim().length > 0, text: bounded(result.text, 200), sessionId: result.sessionId,
-    durationMs: Date.now() - started, tools: driver.schemas().length};
 }

@@ -1,13 +1,11 @@
-import {createRequire} from 'node:module';
-import {pathToFileURL} from 'node:url';
 import {join} from 'node:path';
 import {homedir} from 'node:os';
 import {existsSync, readFileSync, statSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
 import {withCodexRuntime, observeCodexErrors} from './codex-runtime.js';
-import {withClaudeTools} from './claude-permissions.js';
+import {claudePermissionMode, withClaudeTools} from './claude-permissions.js';
 import {createSessionProvider} from './native-sessions.js';
-import {grantsFullWriteAccess} from './permission-context.js';
+import {loadOfficialProvider, officialProviderConfig} from './dsh-provider.js';
 
 export const EFFORTS = Object.freeze({
   codex: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
@@ -167,42 +165,31 @@ export function withReasoning(spec, provider, effort) {
 }
 
 /**
- * 针对 DSH 0.2.1 的官方后端构造一次性具名实例。
+ * 为单次调用构造具名实例，持续会话由 createSessionProvider 处理。
  * 官方插件继续拥有协议、SDK、权限及退出处理；这里仅覆写模型与原生 effort 参数。
  * config 是已核对的具体后端实现字段，升级后若不再提供会明确拒绝，不降级为提示词。
  */
 export async function configuredProvider(ctx, provider, options, importImplementation) {
-  const original = ctx.subagents.getProvider(provider);
-  if (!original || !original.config || typeof original.start !== 'function') throw new Error('当前官方后端不支持本版本的模型参数适配，请保留原生默认或核对 DSH 版本');
   if (options.continuity) return createSessionProvider(ctx, provider, options);
-  const config = original.config;
+  const config = officialProviderConfig(ctx, provider, {required: true});
   const name = `orchestrator-${provider}-${randomUUID()}`;
-  let implementation;
-  if (importImplementation) implementation = await importImplementation(provider);
-  else {
-    const dir = ctx.get('profileContext')?.dir;
-    const require = dir ? createRequire(join(dir, 'package.json')) : createRequire(import.meta.url);
-    implementation = await import(pathToFileURL(require.resolve(`@deepseek-ai/dsh-subagent-${provider}`)).href);
-  }
+  const implementation = await (importImplementation ? importImplementation(provider) : loadOfficialProvider(ctx, provider));
   let instance;
   const subprocess = ctx.subprocess;
   const diagnostics = [];
+  const permissionMode = provider === 'claude-code' ? claudePermissionMode(options) : undefined;
   implementation.apply({
     subagents: {registerProvider: value => {instance = value;}},
     subprocess: {spawn: spec => {
       let next = withReasoning(spec, provider, options.reasoningEffort);
-      if (provider === 'claude-code') {
-        const permissionMode = options.writeAccess && grantsFullWriteAccess(options.permissionContext)
-          ? 'bypassPermissions' : options.writeAccess ? 'acceptEdits' : undefined;
-        next = withClaudeTools(next, {...options, ...(permissionMode ? {permissionMode} : {})});
-      }
+      if (permissionMode) next = withClaudeTools(next, {...options, permissionMode});
       const child = subprocess.spawn(provider === 'codex' ? withCodexRuntime(next) : next);
       if (provider === 'codex') diagnostics.push(observeCodexErrors(child.stdout));
       return child;
     }},
     logger: ctx.logger,
   }, {...config, providerName: name,
-    ...(provider === 'claude-code' ? {permissionMode: options.writeAccess ? grantsFullWriteAccess(options.permissionContext) ? 'bypassPermissions' : 'acceptEdits' : options.permissionContext?.known ? 'dontAsk' : config.permissionMode} : {}),
+    ...(permissionMode ? {permissionMode} : {}),
     ...(options.model ? {model: options.model} : {}),
     env: {...config.env, ...(provider === 'claude-code' && options.reasoningEffort ? {CLAUDE_CODE_EFFORT_LEVEL: options.reasoningEffort} : {})},
   });

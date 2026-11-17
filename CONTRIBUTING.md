@@ -46,6 +46,6 @@ npm run check:share
 
 保持执行、独立审核、有限重试和中断恢复的语义。修改不能把“CLI 返回了消息”当作“任务审核通过”。不自动重放中断的写任务，不通过放宽权限解决兼容问题。
 
-真实 CLI/DSH 协议有变化时，核对接口和资源释放行为；不根据屏幕静默推断完成。新增兼容设置应限定到对应子进程，避免修改用户全局账号或 CLI 配置。
+升级 DSH 或官方子 Agent 插件，以及修改宿主适配时，执行 `npm run check:dsh-upgrade`，并按[升级与恢复步骤](.AAAdooc/COMPATIBILITY.md#升级与恢复)核对实际使用的后端。新增兼容设置应限定到对应子进程，避免修改用户全局账号或 CLI 配置。
 
 提交前运行相关测试、`npm run check:share`，检查 `git diff --cached`。不要提交 API 密钥、Cookie、带 token 的 URL、会话历史、实时活动记录或真实项目数据。

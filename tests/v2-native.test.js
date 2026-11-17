@@ -1,7 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {NativeAgentDriver, probeNative} from '../src/v2/native.js';
+import {NativeAgentDriver} from '../src/v2/native.js';
 import {BackendHub} from '../src/v2/backends.js';
+import {isBrowserInteraction, toolEvidence} from '../src/tool-evidence.js';
+
+test('浏览器交互证据只接受已确认的实际操作', () => {
+  assert(isBrowserInteraction(toolEvidence('dsh_browser_click')));
+  assert(isBrowserInteraction(toolEvidence('playwright/browser_press_key')));
+  assert(isBrowserInteraction(toolEvidence('mcp__playwright__browser_fill_form')));
+  assert(!isBrowserInteraction({...toolEvidence('dsh_browser_click'), confirmed: false}));
+  for (const name of ['dsh_browser_open', 'dsh_browser_screenshot', 'dsh_browser_snapshot']) {
+    assert(!isBrowserInteraction(toolEvidence(name)));
+  }
+});
 
 function fixture(text = '最终结果') {
   const log = [];
@@ -89,18 +100,6 @@ test('原生 Agent 适配拒绝相对项目路径并支持恢复会话', async (
   await driver.call({prompt: '继续', identity: {}, target: {}, tools: ['read'], cwd: '/tmp/project', previousSession: {id: 'sess-old'}});
   const resumed = log.find(item => item.kind === 'resume');
   assert.equal(resumed.options.resumeSessionId, 'sess-old');
-});
-
-test('最小链路探针在缺少原生 Agent 工厂时明确失败', async () => {
-  assert.equal(new NativeAgentDriver({}).available, false);
-  await assert.rejects(probeNative({}, {}), /未提供原生 Agent 工厂/);
-  const {ctx, log} = fixture('OK');
-  const probe = await probeNative(ctx, {provider: 'provider-a', model: 'model-a', cwd: '/tmp/project'});
-  assert.equal(probe.ok, true);
-  assert.equal(probe.text, 'OK');
-  assert.equal(probe.sessionId, 'sess-1');
-  assert.equal(probe.tools, 3);
-  assert(log.some(item => item.kind === 'send' && /OK/.test(item.text)));
 });
 
 test('CLI 工作流保留已完成工具的脱敏证据，不从最终答案伪造工具记录', async () => {
@@ -258,4 +257,33 @@ test('原生 Agent 只发布当前 Agent 与会话的流事件，工具结果脱
   emit('session/event', session, {type: 'tool/call', data: {callId: 'late-call', name: 'browser_click', arguments: {password: 'late-secret'}}});
   emit('session/event', session, {type: 'tool/result', data: {message: {toolCallId: 'late-call', isError: false}}});
   assert.equal(observed.length, eventCount);
+});
+
+test('原生 Agent 只从快照收集匹配且成功的工具调用结果', async () => {
+  const events = [
+    {seq: 1, type: 'assistant/message', data: {message: {role: 'assistant', content: [{type: 'text', text: 'Complete answer'}]}}},
+    {seq: 2, type: 'tool/call', data: {callId: 'call-ok', name: 'dsh_browser_click', arguments: {selector: '#save'}}},
+    {seq: 3, type: 'tool/result', data: {message: {toolCallId: 'call-ok', isError: false}}},
+    {seq: 4, type: 'tool/call', data: {callId: 'call-failed', name: 'dsh_browser_click', arguments: {selector: '#cancel'}}},
+    {seq: 5, type: 'tool/result', data: {message: {toolCallId: 'call-failed', isError: true}}},
+    {seq: 6, type: 'tool/call', data: {callId: 'call-unfinished', name: 'dsh_browser_click', arguments: {selector: '#open'}}},
+    {seq: 7, type: 'tool/call', data: {callId: 'call-mismatched', name: 'dsh_browser_click', arguments: {selector: '#other'}}},
+    {seq: 8, type: 'tool/result', data: {message: {toolCallId: 'different-id', isError: false}}},
+    {seq: 9, type: 'turn/end', data: {reason: {kind: 'completed'}}},
+  ];
+  let started = false;
+  const agent = {
+    session: {id: 'snapshot-session', snapshotEvents(from = 0) {return started ? events.filter(event => event.seq >= from) : []; }},
+    options: {provider: 'provider-a', model: 'model-a'},
+    send() {started = true;},
+    async whenIdle() {},
+    cancel() {},
+  };
+  const handle = {agent, async dispose() {}};
+  const ctx = {tools: {schemas: () => [{name: 'dsh_browser_click'}]}, agents: {async create(options) {
+    await options.setup({systemPrompt: {section() {}}, tools: {schemas: () => [{name: 'dsh_browser_click'}], restrict() {}, guard() {}}}, agent);
+    return handle;
+  }}};
+  const result = await new NativeAgentDriver(ctx).call({prompt: '验收', identity: {}, target: {}, tools: ['dsh_browser_click'], cwd: '/tmp/project'});
+  assert.deepEqual(result.toolCalls, [{name: 'dsh_browser_click', input: {category: 'browser'}, confirmed: true}]);
 });

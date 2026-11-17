@@ -82,7 +82,6 @@ export function mountRoutes(ctx, engine, v2) {
         if (action === 'workflow/delete') return send(res, 200, v2.deleteWorkflow(body.id));
         if (action === 'draft') return send(res, 200, {workflow: await v2.draft(body)});
         if (action === 'config') return send(res, 200, {config: v2.updateConfig(body)});
-        if (action === 'probe') return send(res, 200, await v2.probe(body));
         // 运行入口只在会话输入区（session-entry 会直接调用 v2.start）；设置页不再提供启动入口。
         if(action==='run/recheck-requirements') return send(res,200,{run:recheckRequirements(v2,body)});
         if(action==='run/revise-contract') return send(res,200,{run:reviseContract(v2,body)});

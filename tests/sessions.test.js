@@ -181,6 +181,19 @@ test('明确宿主全权限时 Codex 协议使用 full sandbox 与 never approva
   assert.equal(request.params.approvalPolicy, 'never');
 });
 
+test('Codex 显式限制只读任务和未获得全权限的写任务', async () => {
+  const f = fixture('codex');
+  f.providers.get('codex').config.permissionMode = 'dangerously-bypass-approvals-and-sandbox';
+  const permissionContext = {known: true, fullAccess: true, sandboxMode: 'danger-full-access', approvalPolicy: 'never'};
+  await f.execute({permissionContext});
+  await f.execute({writeAccess: true, permissionContext: {...permissionContext, approvalPolicy: 'ask'}});
+  const [read, write] = f.requests.filter(item => item.method === 'thread/start').map(item => item.params);
+  assert.equal(read.sandbox, 'read-only');
+  assert.equal(write.sandbox, 'workspace-write');
+  assert.equal(read.approvalPolicy, 'never');
+  assert.equal(write.approvalPolicy, 'never');
+});
+
 test('父会话全权限不会升级只读协议工作项', async () => {
   const f = fixture('claude-code'), calls = [];
   f.dependencies.query = ({options}) => {
@@ -189,10 +202,13 @@ test('父会话全权限不会升级只读协议工作项', async () => {
     const iterator = (async function* () { const session_id = options.sessionId; yield {type: 'system', subtype: 'init', session_id}; yield {type: 'result', subtype: 'success', is_error: false, result: 'answer', session_id}; })();
     iterator.close = () => {}; return iterator;
   };
-  await f.execute({permissionContext: {known: true, fullAccess: true, sandboxMode: 'danger-full-access', approvalPolicy: 'never'}});
-  assert.equal(calls[0].permissionMode, 'dontAsk');
-  assert.equal(calls[0].allowDangerouslySkipPermissions, undefined);
-  assert(!f.spawns[0].argv.at(-1).includes('Write'));
+  f.providers.get('claude-code').config.permissionMode = 'bypassPermissions';
+  for (const permissionContext of [undefined, {known: true, fullAccess: true, sandboxMode: 'danger-full-access', approvalPolicy: 'never'}]) {
+    await f.execute({permissionContext});
+    assert.equal(calls.at(-1).permissionMode, 'dontAsk');
+    assert.equal(calls.at(-1).allowDangerouslySkipPermissions, undefined);
+    assert(!f.spawns.at(-1).argv.at(-1).includes('Write'));
+  }
 });
 
 test('原生 Codex 取消立即结束等待，dispose 幂等且等待 managed range 释放', async () => {

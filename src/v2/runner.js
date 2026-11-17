@@ -1,15 +1,18 @@
 import {randomUUID} from 'node:crypto';
 import {assert, bounded, clone, now, parseStructured, readPath, selectBranch, evaluateBranch} from './schema.js';
 import {buildCoordinatorPrompt, buildRemediationPrompt, buildStagePrompt, buildSummaryPrompt} from './prompts.js';
-import {resolveContract, normalizeContract, normalizeWorkspacePath, pathMatchesScope, evaluateCompletion, formatIssues, buildCoverageMatrix, stringList} from './quality.js';
+import {resolveContract, normalizeContract, normalizeWorkspacePath, pathMatchesScope, isDefaultExcludedPath, evaluateCompletion, formatIssues, buildCoverageMatrix, stringList} from './quality.js';
 import {classifyFailure, FAILURE_KINDS} from './failure-policy.js';
 import {snapshotWorkspace, changedBetween, digest} from './artifacts.js';
-import {isBrowserTool} from '../tool-evidence.js';
+import {isBrowserInteraction} from '../tool-evidence.js';
 import {updateLiveState, finishLiveState} from './live-state.js';
 
 const MAX_NODE_HISTORY = 5;
 // 结果补正次数上限：原调用之外最多再整理两次，仍无法接收就按原结果收口。
 const MAX_REMEDIATION_ATTEMPTS = 2;
+
+const overlappingPaths = (left, right) =>
+  left === right || left.startsWith(`${right}/`) || right.startsWith(`${left}/`);
 
 /** 自动重试间隔：可被运行信号打断，打断时按中止抛出。 */
 const defaultSleep = (ms, signal) => new Promise((resolve, reject) => {
@@ -508,9 +511,10 @@ export class RunEngine {
     // 写工作项把合同 inScope 与交付文件转成 CLI 写工具收窄范围；无合同保持原有整目录语义。
     const writeScope = access === 'write' && contract ? [...new Set([...contract.inScope, ...contract.deliverables])] : undefined;
     let releaseQuality = () => {};
+    const concurrentScopes = new Set();
     const channelMessages = this.v2.pendingMessages?.(run, {nodeId: node.id, itemId: item.id}) ?? [];
     try {
-      if (contract) releaseQuality = await this.acquire(identity.id, access, node.id, this.signal);
+      if (contract) releaseQuality = await this.acquire(identity.id, access, this.signal, {writeScope, concurrentScopes});
     let before, reviewed = [];
     try {
       if (contract) {
@@ -571,10 +575,14 @@ export class RunEngine {
         // 重试与补正会产生多个尝试；工具证据按工作项全部尝试聚合，避免补正轮丢失原执行的浏览器证据。
         const attemptIds = new Set(item.remediation?.attemptIds?.length ? item.remediation.attemptIds : [item.activeAttemptId]);
         const calls = run.calls.filter(call => attemptIds.has(call.attemptId));
-        const browserTools = calls.some(call => call.toolCalls?.some(isBrowserTool));
-        const gate = evaluateCompletion(contract, result.parsed, {changedPaths: after ? changedBetween(before, after) : [], artifactFiles: after?.files, browserTools,
+        const browserInteractions = calls.flatMap(call => call.toolCalls ?? []).filter(isBrowserInteraction).length;
+        // Git 变更包含整个工作区，排除同一时段由其他工作项负责的路径。
+        const peerScopes = [...concurrentScopes];
+        const changedPaths = after ? changedBetween(before, after).filter(path =>
+          isDefaultExcludedPath(path) || !peerScopes.some(scope => pathMatchesScope(path, scope))) : [];
+        const gate = evaluateCompletion(contract, result.parsed, {changedPaths, artifactFiles: after?.files, browserInteractions,
           planningTargets: run.workflow.nodes.filter(stage => stage.contract?.sourceId === node.id)});
-        item.quality = {...gate, kind: contract.kind, reviewed, audit: after ? {mode: after.mode, fingerprint: after.fingerprint, files: after.files, changedPaths: changedBetween(before, after)} : null};
+        item.quality = {...gate, kind: contract.kind, reviewed, audit: after ? {mode: after.mode, fingerprint: after.fingerprint, files: after.files, changedPaths} : null};
         if (!gate.ok) throw Error(gate.blockers.join('；'));
         if (gate.verdict === 'reject') throw Error('独立审查明确拒绝，等待用户决定，不自动返工');
       } catch (error) {item.state = 'blocked'; item.error = `交付门禁：${error.message}`;}
@@ -652,7 +660,7 @@ export class RunEngine {
     };
     let result;
     try {
-      release = leased ? () => {} : await this.acquire(identity.id, access, node.id, this.signal);
+      release = leased ? () => {} : await this.acquire(identity.id, access, this.signal);
       timeoutController = new AbortController();
       const expire = () => timeoutController.abort(new Error('调用超时'));
       timeoutTimer = setTimeout(expire, run.config.taskTimeoutMs);
@@ -674,9 +682,10 @@ export class RunEngine {
         previousSession: previous, parent: this.parentAgent, executionMode,
         callInfo: {owner: run.owner, runId: run.id, nodeId: node.id,
           itemId: item.id, callId: call.id, title: `${node.title} · ${identity.name}`, phase: item.role === 'summary' ? '汇总' : item.role === 'coordinator' ? '拆分' : '执行'},
-        onStart: ({sessionId}) => {
+        onStart: ({sessionId, preset}) => {
           if (!isCurrent()) return;
           call.sessionId = sessionId;
+          if (target.backend === 'dsh' && typeof preset === 'string') call.preset = preset;
           if (target.backend === 'dsh') item.session = {id: sessionId, binding, provider: target.backend, executionMode};
           this.v2.saveRun(run);
         },
@@ -918,12 +927,19 @@ export class RunEngine {
     return node.type === 'stage' && node.modelOverride?.backend ? node.modelOverride : null;
   }
 
-  acquire(identityId, access, stageId, signal) {
+  acquire(identityId, access, signal, {writeScope, concurrentScopes} = {}) {
+    const paths = writeScope?.map(normalizeWorkspacePath);
+    const token = {identityId, access, writeScope, concurrentScopes, paths: paths?.length && paths.every(Boolean) ? paths : []};
     return new Promise((resolve, reject) => {
       const attempt = () => {
         if (signal.aborted) {reject(Object.assign(new Error('已取消'), {code: 'ABORT_ERR'})); return;}
-        if (this.canStart(identityId, access)) {
-          const token = {identityId, access, stageId};
+        if (this.canStart(token)) {
+          if (token.paths.length) {
+            for (const peer of this.running.values()) {
+              for (const scope of peer.writeScope) concurrentScopes.add(scope);
+              for (const scope of writeScope) peer.concurrentScopes.add(scope);
+            }
+          }
           this.running.set(token, token);
           resolve(() => {
             if (!this.running.delete(token)) return;
@@ -944,14 +960,13 @@ export class RunEngine {
     });
   }
 
-  canStart(identityId, access) {
+  canStart({identityId, access, paths}) {
     const values = [...this.running.values()];
     if (values.length >= this.run.config.maxConcurrency) return false;
     if (values.filter(item => item.identityId === identityId).length >= this.run.config.identityConcurrency) return false;
-    const writes = values.filter(item => item.access === 'write').length;
-    if (access === 'write' && values.length > 0) return false;
-    if (access === 'read' && writes > 0) return false;
-    return true;
+    if (access === 'read') return values.every(item => item.access === 'read');
+    return values.every(item => item.access === 'write' && paths.length && item.paths.length &&
+      !paths.some(path => item.paths.some(active => overlappingPaths(path, active))));
   }
 
   async finishStage(run, node, nr, identities) {

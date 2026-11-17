@@ -85,6 +85,31 @@ export function resolveContract(node, run) {
 }
 const evidence = value => typeof value === 'string' && value.trim().length > 0 && value.length <= 16000;
 
+function browserCheckIssue(checks, acceptance) {
+  if (!Array.isArray(checks) || !checks.length) return 'data.browserChecks 必须包含至少一条浏览器验收记录';
+  const seen = new Set();
+  for (const [index, check] of checks.entries()) {
+    const row = `data.browserChecks[${index}]`;
+    if (!check || typeof check !== 'object' || Array.isArray(check)) return `${row} 必须是验收记录对象`;
+    const criterion = check.criterion ?? (acceptance.length === 1 ? acceptance[0] : undefined);
+    if (!acceptance.includes(criterion) || seen.has(criterion)) return `${row}.criterion 必须对应一条尚未记录的验收要求`;
+    seen.add(criterion);
+    if (check.status === 'not_executed') {
+      if (!evidence(check.evidence)) return `${row}.evidence 缺少未执行原因`;
+      continue;
+    }
+    const url = check.url ?? check.address;
+    if (typeof url !== 'string' || !/^https?:\/\//i.test(url.trim()) || !URL.canParse(url)) return `${row}.url 必须是有效的 HTTP 或 HTTPS 地址`;
+    const steps = Array.isArray(check.steps) ? check.steps : [check.steps];
+    if (!steps.length || !steps.every(evidence)) return `${row}.steps 缺少实际操作步骤`;
+    if (!evidence(check.evidence)) return `${row}.evidence 缺少验收证据`;
+    if (!['passed', 'failed'].includes(check.status)) return `${row}.status 必须为 passed、failed 或 not_executed`;
+  }
+  const missing = acceptance.find(criterion => !seen.has(criterion));
+  if (missing) return `data.browserChecks 缺少必验条目：${missing}`;
+  return '';
+}
+
 /**
  * 格式级缺失清单：工作已完成、但回复缺少输出契约要求的必填字段。
  * 只包含"整理已有结果就能修复"的问题，供结果补正触发；
@@ -133,7 +158,10 @@ export function formatIssues(contract, parsed) {
     }
     if (!Array.isArray(data.deliverables)) issues.push('缺少 data.deliverables PRD 交付文件列表');
   }
-  if (contract.browser && !Array.isArray(data.browserChecks)) issues.push('缺少 data.browserChecks 浏览器验收记录');
+  if (contract.browser) {
+    const issue = browserCheckIssue(data.browserChecks, contract.acceptance);
+    if (issue) issues.push(issue);
+  }
   return issues;
 }
 
@@ -141,7 +169,7 @@ function covered(required, rows, key) {
   return Array.isArray(rows) && rows.length <= 160 && rows.every(row => row && typeof row[key] === 'string' && row.status === 'passed' && evidence(row.evidence))
     && required.every(value => rows.filter(row => row[key] === value && row.status === 'passed').length === 1);
 }
-export function evaluateCompletion(contract, parsed, {changedPaths, browserTools = false, planningTargets = [], artifactFiles = {}} = {}) {
+export function evaluateCompletion(contract, parsed, {changedPaths, browserInteractions = 0, planningTargets = [], artifactFiles = {}} = {}) {
   if (!contract) return {ok: true};
   const blockers = [], warnings = [], data = parsed?.data ?? {};
   if (!parsed?.structured) blockers.push('必须返回结构化结果');
@@ -206,9 +234,16 @@ export function evaluateCompletion(contract, parsed, {changedPaths, browserTools
     for (let i = blockers.length - 1; i >= 0; i--) if (blockers[i].startsWith('验证命令') || blockers[i] === '存在验证失败的命令') blockers.splice(i, 1);
   }
   if (contract.browser) {
-    if (!browserTools) blockers.push('没有实际浏览器工具调用证据');
-    if (!Array.isArray(data.browserChecks) || !data.browserChecks.length || !data.browserChecks.every(check => check && /^https?:\/\//.test(check.url ?? '') && Array.isArray(check.steps) && check.steps.length && check.steps.every(evidence) && evidence(check.evidence) && ['passed', 'failed'].includes(check.status))) blockers.push('缺少浏览器地址、实际操作步骤和验收证据');
-    if (data.verdict === 'pass' && Array.isArray(data.browserChecks) && data.browserChecks.some(check => check?.status !== 'passed')) blockers.push('浏览器用例未全部通过');
+    const issue = browserCheckIssue(data.browserChecks, contract.acceptance);
+    if (issue) blockers.push(issue);
+    else {
+      const unexecuted = data.browserChecks.some(check => check.status === 'not_executed');
+      if (unexecuted) blockers.push('存在未执行的必验浏览器用例');
+      else {
+        if (browserInteractions < data.browserChecks.length) blockers.push('成功执行的浏览器交互次数少于必验用例数');
+        if ((data.verdict ?? 'pass') === 'pass' && data.browserChecks.some(check => check.status === 'failed')) blockers.push('浏览器用例未全部通过');
+      }
+    }
   }
   return {ok: !blockers.length, blockers, warnings, verdict: data.verdict ?? 'pass', findings};
 }

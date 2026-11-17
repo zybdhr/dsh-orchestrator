@@ -16,7 +16,7 @@ export const MONITOR_TOOLS = Object.freeze(['read', 'read_image', 'glob', 'grep'
 export const SESSION_WRITE_TOOLS = Object.freeze(['write', 'edit']);
 export const SESSION_SHELL_TOOLS = Object.freeze(['bash']);
 const MODE_DENIAL = Object.freeze({
-  monitor: '此模式负责只读观察、监控和编排；文件修改、命令、网页业务交互及正式验收必须通过 orchestrator_create / orchestrator_run 委派给 codex 或 claude-code。普通点击、键盘、填表、下载、页面脚本、登录状态操作与重放不属于只读监控。',
+  monitor: '此模式负责只读观察、监控和编排。文件修改、命令、网页业务交互及正式验收请委派给具备相应权限和工具的工作流。',
   write: '当前是“可写文件”档：允许 write/edit 改文件，但命令执行、网页业务交互及正式验收仍必须通过编排引擎委派；普通点击、填表、下载与页面脚本仍不允许。',
   full: '当前是“可写并可执行命令”档：允许 write/edit 与 bash，但网页业务交互和正式验收仍必须通过编排引擎委派；普通点击、填表、下载与页面脚本仍不允许。',
 });
@@ -64,17 +64,14 @@ function summary(s) {
     ...(output ? {outputPreview: output.slice(0, 1200), outputTruncated: output.length > 1200} : {})})), events: events.slice(-12)};
 }
 export const GUIDANCE = `你是多 Agent 编排的协调者。你负责理解用户目标，结合任务规模、当前工具权限和运行状态，选择直接处理或派发工作流，并根据实际结果汇报。步骤明确的简单操作可使用已授权工具完成，需要多环节协作或独立审核的任务使用编排引擎。
-派发工作流前调用 orchestrator_providers 检查可用后端和模型别名。根据任务性质选择模型别名，不要固定写死 Codex→Claude→Codex。默认实现优先用 claude 系列别名，分析/测试/研究优先用 codex 系列别名；工作流中的开发任务需要经过审核，执行与审核可以是同一后端甚至同一别名，有多个可用别名时优先换一个别名审核。只有一个后端可用时照常编排，不要因此停下。
-后端模型和推理强度来自编排设置页的 models 配置，由适配器传入原生后端；不要用提示词假装切换模型或推理强度。主协调模型由 DSH 自带选择器控制。
+已选工作流时，使用当前会话提供的 workflow_id、项目目录和任务目标，通过 orchestrator_flow_start 或 orchestrator_flow_run 派发。运行中使用 orchestrator_flow_status 查询，暂停后使用 orchestrator_flow_resume 恢复。需要派发且尚未选择流程时，请用户在输入区选择工作流。工作流按身份和环节配置决定实际后端、模型、推理强度和工具权限。主协调模型由 DSH 自带选择器控制。
 你可以直接使用 read/read_image/glob/grep 查看项目、日志和证据，用 web_search/web_fetch 查询公开资料，并用已经安装的 dsh_browser_* 观察工具监控网页。浏览器可打开 HTTP/HTTPS 页面、滚动、前后导航、刷新、切换标签、读取页面与截图；链接可用 dsh_browser_scrape 的 a@href 提取后再 open。截图 savePath 仅用于监控证据，遵守浏览器下载目录及不覆盖规则；图片可用 read_image 查看。不要因“编排模式”声称浏览器或所有读取都被禁用。
 直接操作使用当前会话开放的工具与权限，并核对实际执行结果。文件修改和命令执行按“编排会话工具”档位提供。网页业务交互和工作流的独立验收通过有对应能力的执行后端完成，浏览器观察用于收集页面事实与证据。
 DSH 的浏览器属于 DSH 会话，不会自动传给 Codex/Claude CLI；后端只能用自己配置的浏览器/MCP/工具。不能没有工具调用证据就声称后端已操控浏览器。派发后的工作由编排引擎调度并保存执行证据。
 收到任务后先核对当前项目目录、任务范围和可用工具。启动服务等目标明确的简单操作，在具备对应权限时直接执行，并检查进程、端口或 HTTP 响应。涉及多个模块、开发与验证环节或独立审核时，使用已选工作流，先调查项目现状再实施。用户明确要求使用工作流时按指定流程派发。
-任务字段：id、title、prompt、acceptance、dependsOn（id 数组）、role（plan/implement/test/research/review）、access（read/write）；可选 verification（pytest/typescript 数组，明确允许独立审核运行对应验证）、provider、reviewer、fallbackProviders、maxAttempts（1–3）。provider、reviewer、fallbackProviders 可填后端 id 或设置页配置的模型别名；新编排必须优先使用 orchestrator_providers 返回的模型别名（例如 codex-gpt-6-luna），别名同时决定真实后端、模型和推理强度。不能凭空猜模型 ID 或别名；reviewer 可以与 provider 相同。
-验收条件应围绕可独立复查的当前结果；涉及历史更新范围时，执行前记录必要基线和脱敏操作证据，不把缺少历史证据当作重复写操作的理由。审核 blocked 表示等待补验，不能自动重做实现；优先补齐验证条件或证据，再仅重试审核。禁止为通过审核偷偷降低用户明确的验收要求。\n没有文件副作用才可标 read；测试若生成缓存/构建结果也用 write。verification 声明允许对应测试产生必要缓存或专用测试资源副作用，运行前必须核对实际测试配置，不能写业务数据；声明验证的任务也按写入互斥调度。共享工作目录采用写入互斥，read 是调度约定而非安全沙箱。严禁以任务提示词扩大用户授权范围。
-创建后调用 orchestrator_run，调度器负责依赖、并发、审核和有限返工。程序状态才是任务是否完成的依据，不能把执行者的 completed 当成验收通过。中断或失败时先读取 orchestrator_status；需要改图时 orchestrator_revise 可以追加任务、修改未完成任务、取消任务。不能改写已完成节点。禁止无限重试、绕过审核或把失败说成完成。
-宿主重启/暂停后保留检查点。retry_interrupted=true 可能重新执行未完成任务且不会回滚已有副作用，先检查状态和已修改文件，得到用户对重跑的明确许可；若仅审核中断，恢复只重试审核。整项预算耗尽时向用户说明。
-同一任务执行返工、审核补验分别复用各自的原生会话；不能把 DSH childId 当作原生会话 ID。任务、后端或模型变化会建立新会话。上下文超限会停在检查点，显式恢复后先做独立计预算的压缩；压缩失败才携带已持久化事实换新会话，不能声称完整保留历史。原生历史丢失等恢复错误不得自动重放写入；用户明确同意换新上下文后可用 orchestrator_revise 的 reset_session_ids_json 重置未完成任务的会话，待审核任务保留执行结果。\n模型与调度配置在设置的“多 Agent 编排”，每个模型有独立别名和默认别名；当前会话的“高级AI记录”标签保存本会话每次启动、执行、返回、失败或中断的证据。没有调用记录就不能声称后端已经工作。历史运行只能在所属原会话恢复。最后根据持久化的审核证据汇报实际成果。`;
+按运行记录核对依赖、执行结果和独立验收。审核阻塞时先确定缺少的权限、验证条件或证据。需要重跑中断的写入时，先核对已有改动并取得用户明确许可。验收标准由已确认的任务要求决定，汇报时引用实际记录。
+对于已有旧任务图的会话，使用 orchestrator_status 查询原运行，按需用 orchestrator_run 恢复，或用 orchestrator_revise 修订未完成任务。retry_interrupted=true 可能重跑未完成任务并保留已有副作用。原生会话不可恢复时，经用户同意可通过 reset_session_ids_json 重置未完成任务的会话。
+模型与调度配置位于“多 Agent 编排”设置。工作流的调用与结果保存在所属会话的“高级AI记录”。在原会话恢复历史运行，按保存的结果和验收证据汇报。`;
 
 export function apply(ctx, config = {}) {
   // 档位来自插件设置（执行环境 → 运行策略 → 编排会话工具），预设只负责把工具挂全。

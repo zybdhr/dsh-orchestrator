@@ -20,16 +20,17 @@
   ],
   "engines": {
     "node": ">=22",
-    "dsh": ">=0.2.1-rc.2 <0.3.0"
+    "dsh": "0.2.2-rc.3"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-sdk-protocol": "0.2.1-rc.5",
-    "@deepseek-ai/dsh-subprocess": "0.2.1-rc.5",
-    "@deepseek-ai/dsh-subagent": "0.2.1-rc.5",
-    "@deepseek-ai/dsh-tools": "0.2.1-rc.5"
+    "@deepseek-ai/dsh-sdk-protocol": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-subagent": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-subprocess": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-tools": "0.2.2-rc.3"
   },
   "scripts": {
     "test": "node --test tests/*.test.js",
+    "check:dsh-upgrade": "node .AAAtoool/check-dsh-upgrade.mjs",
     "pack": "node -e \"require('fs').mkdirSync('dist',{recursive:true})\" && npm pack --ignore-scripts --pack-destination dist",
     "check:share": "node .AAAtoool/share-project.mjs --check",
     "share": "node .AAAtoool/share-project.mjs"

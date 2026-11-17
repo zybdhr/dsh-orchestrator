@@ -1,8 +1,9 @@
-import {existsSync, statSync} from 'node:fs';
+import {existsSync, readFileSync, statSync} from 'node:fs';
 import {delimiter, join, resolve} from 'node:path';
 import {homedir} from 'node:os';
 
-export const TESTED_DSH_VERSION = '0.2.1-rc.2';
+export const TESTED_DSH_VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).engines.dsh;
+export const DSH_PROVIDER_PACKAGES = ['@deepseek-ai/dsh-subagent-codex', '@deepseek-ai/dsh-subagent-claude-code'];
 
 export function resolveDshCommand({runtime, bin, env = process.env} = {}) {
   if (runtime) {
